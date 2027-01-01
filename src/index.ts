@@ -324,6 +324,8 @@ async function route(req: Request, env: Env): Promise<Response> {
   const user=await requireUser(req,env);
   if(path==="/api/submissions" && method==="POST") {
     if(!user) return fail("Sign in with GitHub to submit a mod.",401);
+    const recent=await env.DB.prepare("SELECT COUNT(*) AS n FROM submissions WHERE submitter_id=? AND created_at > datetime('now','-1 day')").bind(user.id).first<number>("n")||0;
+    if(recent>=20) return fail("Submission limit reached. Try again later.",429);
     const body:any=await req.json(); const source=String(body.download_url||"").trim();
     if(!safeReleaseUrl(source)) return fail("Use a direct HTTPS GitHub Release asset URL for a .geode file.");
     const max=Number(env.MAX_PACKAGE_BYTES||33554432);
