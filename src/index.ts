@@ -359,6 +359,7 @@ async function route(req: Request, env: Env): Promise<Response> {
       if(!["accepted","rejected","unlisted","pending"].includes(status)) return fail("Invalid status.");
       await env.DB.prepare("UPDATE versions SET status=?,updated_at=? WHERE id=?").bind(status,now(),review[1]).run();
       await env.DB.prepare("UPDATE submissions SET state=?,reason=?,updated_at=? WHERE version_id=?").bind(status,body.reason||null,now(),review[1]).run();
+      if(status==="accepted") { const version=await env.DB.prepare("SELECT mod_id,metadata_json FROM versions WHERE id=?").bind(review[1]).first<any>(); if(version) { const meta=JSON.parse(version.metadata_json||"{}"); await applyPackageMetadata(env,version.mod_id,meta,meta.logo_key||null); } }
       await audit(env,user.id,"set-version-status","version",review[1],{status,reason:body.reason||null});
       return json({ok:true,status});
     }
