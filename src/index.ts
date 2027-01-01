@@ -312,7 +312,10 @@ async function listMods(url: URL, env: Env) {
 async function route(req: Request, env: Env): Promise<Response> {
   const url=new URL(req.url), path=url.pathname, method=req.method;
   if(method==="OPTIONS") return new Response(null,{status:204});
-  if(path==="/health") return json({ok:true,service:"emi-index-api",time:now()});
+  if(path==="/health") {
+    const counts=await env.DB.prepare("SELECT COUNT(DISTINCT m.id) AS mods,(SELECT COUNT(*) FROM versions WHERE status='accepted') AS accepted_versions FROM mods m JOIN versions v ON v.mod_id=m.id WHERE m.hidden=0 AND v.status='accepted'").first<any>();
+    return json({ok:true,service:"emi-index-api",database:"connected",mods:Number(counts?.mods||0),accepted_versions:Number(counts?.accepted_versions||0),time:now()});
+  }
   if(path==="/auth/github" && method==="GET") {
     const state=b64url(crypto.getRandomValues(new Uint8Array(24)));
     const target=new URL("https://github.com/login/oauth/authorize");
@@ -336,8 +339,8 @@ async function route(req: Request, env: Env): Promise<Response> {
   if(path==="/auth/logout" && method==="POST") return json({ok:true});
   if(path==="/v1/mods" && method==="GET") return listMods(url,env);
   if(path==="/v1/stats" && method==="GET") {
-    const mods=await env.DB.prepare("SELECT COUNT(DISTINCT m.id) n FROM mods m JOIN versions v ON v.mod_id=m.id WHERE m.hidden=0 AND v.status='accepted'").first<number>("n")||0;
-    return envelope({mods,downloads:0,developers:0});
+    const row=await env.DB.prepare("SELECT COUNT(DISTINCT m.id) AS mods,(SELECT COALESCE(SUM(download_count),0) FROM versions WHERE status='accepted') AS downloads,(SELECT COUNT(DISTINCT j.value) FROM mods m2,json_each(m2.developers_json) j WHERE m2.hidden=0) AS developers FROM mods m JOIN versions v ON v.mod_id=m.id WHERE m.hidden=0 AND v.status='accepted'").first<any>();
+    return envelope({mods:Number(row?.mods||0),downloads:Number(row?.downloads||0),developers:Number(row?.developers||0)});
   }
   if(path==="/v1/detailed-tags" && method==="GET") {
     const r=await env.DB.prepare("SELECT DISTINCT j.value AS name FROM mods, json_each(mods.tags_json) j WHERE hidden=0 ORDER BY name").all();
