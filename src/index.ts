@@ -54,7 +54,7 @@ const isAdmin = (u: User, env: Env) => (env.ADMIN_GITHUB_IDS || "").split(",").m
 async function requireUser(req: Request, env: Env) { const u=await getUser(req,env); return u ? u : null; }
 async function applyPackageMetadata(env:Env,modId:string,meta:any,logoKey:string|null) {
   await env.DB.prepare("UPDATE mods SET name=?,description=?,about=?,repository=?,homepage=?,source_url=?,community_url=?,developers_json=?,tags_json=?,logo_key=COALESCE(?,logo_key),updated_at=? WHERE id=?")
-    .bind(String(meta.name||modId),String(meta.description||""),String(meta.about||""),String(meta.repository||canonicalRepository),meta.links?.homepage||null,meta.links?.source||null,meta.links?.community||null,JSON.stringify(developers(meta as ModMeta)),JSON.stringify(meta.tags||[]),logoKey,now(),modId).run();
+    .bind(String(meta.name||modId),String(meta.description||""),String(meta.about||""),String(meta.repository||""),meta.links?.homepage||null,meta.links?.source||null,meta.links?.community||null,JSON.stringify(developers(meta as ModMeta)),JSON.stringify(meta.tags||[]),logoKey,now(),modId).run();
 }
 async function audit(env: Env, actor: string, action: string, targetType: string, targetId: string, details: unknown = {}) {
   await env.DB.prepare("INSERT INTO audit_log(id,actor_id,action,target_type,target_id,details_json) VALUES(?,?,?,?,?,?)").bind(id(),actor,action,targetType,targetId,JSON.stringify(details)).run();
@@ -405,9 +405,9 @@ async function route(req: Request, env: Env): Promise<Response> {
     if(meta.id.startsWith("geode.") && !isAdmin(user,env)) return fail("The geode.* namespace is reserved for index administrators.",403);
     const source=canonicalRepository;
     const hash=await sha256(buf), vt=await scanVirusTotal(buf,filename,env);
-    const required=env.VT_REQUIRED!=="false";
     const scanStatus=vt.status;
-    const publish=scanStatus==="clean" || (!required && scanStatus==="unavailable");
+    // Validated packages are accepted automatically. Keep VirusTotal results for visibility.
+    const publish=true;
     const versionId=id(), submissionId=id();
     const existing=await env.DB.prepare("SELECT id FROM mods WHERE id=?").bind(meta.id).first();
     const modId=meta.id;
