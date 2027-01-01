@@ -24,7 +24,6 @@ The package's own `mod.json` determines the mod ID, name, version, description, 
    - `GITHUB_CLIENT_SECRET`
    - `SESSION_SECRET` (long random value)
    - `VIRUSTOTAL_API_KEY`
-   - `ADMIN_GITHUB_IDS` (comma-separated numeric GitHub account IDs for the index owner/admin)
 7. Set `APP_ORIGIN` to the Pages website origin and deploy with `npm run deploy`.
 
 The Worker cannot be deployed until the Cloudflare account-specific D1 ID, OAuth credentials and API secrets are configured. Keep all secrets in Worker secrets; never put them in frontend JavaScript. The website frontend is in `0ccularPixel/emi-website`: `/` is the GitHub contributor portal and `/mods` plus `/index` show the public mod listing. The portal reads the signed session token from the OAuth redirect fragment and sends it as a Bearer token.
@@ -61,4 +60,4 @@ The Worker cannot be deployed until the Cloudflare account-specific D1 ID, OAuth
 
 Submissions are downloaded from GitHub Release asset URLs, size-limited, parsed as ZIP archives, checked for required metadata, SHA-256 hashed and uploaded to R2. VirusTotal analysis is recorded with the submission. A completed scan with zero malicious and suspicious detections can publish automatically. All other outcomes remain pending when scanning is required. Admin review is still available.
 
-This is an initial deployable backend foundation. Before public launch, complete end-to-end testing against the current Geode client request set, configure rate limiting/abuse protection, and verify VirusTotal file-size and quota behavior for your account. Add the numeric GitHub account ID of the index owner to `ADMIN_GITHUB_IDS`; only that allowlisted account sees moderator tools and can edit, unpublish or moderate any mod.
+This is an initial deployable backend foundation. Before public launch, complete end-to-end testing against the current Geode client request set, configure rate limiting/abuse protection, and verify VirusTotal file-size and quota behavior for your account. The index owner's GitHub account ID is preconfigured in `wrangler.toml` as the only admin; only that account sees moderator tools and can edit, unpublish or moderate any mod.
