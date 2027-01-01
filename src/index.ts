@@ -51,6 +51,10 @@ async function getUser(req: Request, env: Env): Promise<User | null> {
 }
 const isAdmin = (u: User, env: Env) => (env.ADMIN_GITHUB_IDS || "").split(",").map(x=>x.trim()).filter(Boolean).includes(u.id);
 async function requireUser(req: Request, env: Env) { const u=await getUser(req,env); return u ? u : null; }
+async function applyPackageMetadata(env:Env,modId:string,meta:any,logoKey:string|null) {
+  await env.DB.prepare("UPDATE mods SET name=?,description=?,about=?,repository=?,homepage=?,source_url=?,community_url=?,developers_json=?,tags_json=?,logo_key=COALESCE(?,logo_key),updated_at=? WHERE id=?")
+    .bind(String(meta.name||modId),String(meta.description||""),String(meta.about||""),String(meta.repository||""),meta.links?.homepage||null,meta.links?.source||null,meta.links?.community||null,JSON.stringify(developers(meta as ModMeta)),JSON.stringify(meta.tags||[]),logoKey,now(),modId).run();
+}
 async function audit(env: Env, actor: string, action: string, targetType: string, targetId: string, details: unknown = {}) {
   await env.DB.prepare("INSERT INTO audit_log(id,actor_id,action,target_type,target_id,details_json) VALUES(?,?,?,?,?,?)").bind(id(),actor,action,targetType,targetId,JSON.stringify(details)).run();
 }
