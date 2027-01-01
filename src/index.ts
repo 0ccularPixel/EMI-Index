@@ -276,7 +276,7 @@ async function listMods(url: URL, env: Env) {
   const geode=url.searchParams.get("geode")||"";
   const gd=url.searchParams.get("gd")||"";
   const platforms=(url.searchParams.get("platforms")||url.searchParams.get("platform")||"").split(",").map(x=>x.trim()).filter(Boolean);
-  const sort=url.searchParams.get("sort")||"recently_updated";
+  const sort=url.searchParams.get("sort")||"downloads";
   const order:Record<string,string>={
     downloads:"(SELECT COALESCE(SUM(v2.download_count),0) FROM versions v2 WHERE v2.mod_id=m.id AND v2.status='accepted') DESC,m.name COLLATE NOCASE ASC",
     recently_updated:"m.updated_at DESC",
