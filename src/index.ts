@@ -375,7 +375,7 @@ async function route(req: Request, env: Env): Promise<Response> {
   if(path.startsWith("/api/admin/")) {
     if(!user || !isAdmin(user,env)) return fail("Admin access required.",403);
     if(path==="/api/admin/mods" && method==="GET") {
-      const r=await env.DB.prepare("SELECT m.id,m.name,m.description,m.featured,m.hidden,m.updated_at,(SELECT v.version FROM versions v WHERE v.mod_id=m.id AND v.status='accepted' ORDER BY v.created_at DESC LIMIT 1) AS latest_version FROM mods m ORDER BY m.updated_at DESC LIMIT 500").all();
+      const r=await env.DB.prepare("SELECT m.id,m.name,m.description,m.developers_json,m.repository,m.featured,m.hidden,m.updated_at,(SELECT v.version FROM versions v WHERE v.mod_id=m.id AND v.status='accepted' ORDER BY v.created_at DESC LIMIT 1) AS latest_version FROM mods m ORDER BY m.updated_at DESC LIMIT 500").all();
       return json({data:r.results});
     }
     if(path==="/api/admin/submissions" && method==="GET") {
@@ -395,7 +395,7 @@ async function route(req: Request, env: Env): Promise<Response> {
     const edit=path.match(/^\/api\/admin\/mods\/([^/]+)$/);
     if(edit && method==="PATCH") {
       const b:any=await req.json();
-      await env.DB.prepare("UPDATE mods SET name=COALESCE(?,name),description=COALESCE(?,description),featured=COALESCE(?,featured),hidden=COALESCE(?,hidden),developers_json=COALESCE(?,developers_json),tags_json=COALESCE(?,tags_json),updated_at=? WHERE id=?").bind(b.name??null,b.description??null,b.featured===undefined?null:(b.featured?1:0),b.hidden===undefined?null:(b.hidden?1:0),b.developers?JSON.stringify(b.developers):null,b.tags?JSON.stringify(b.tags):null,now(),decodeURIComponent(edit[1])).run();
+      await env.DB.prepare("UPDATE mods SET name=COALESCE(?,name),description=COALESCE(?,description),about=COALESCE(?,about),repository=COALESCE(?,repository),homepage=COALESCE(?,homepage),source_url=COALESCE(?,source_url),community_url=COALESCE(?,community_url),featured=COALESCE(?,featured),hidden=COALESCE(?,hidden),developers_json=COALESCE(?,developers_json),tags_json=COALESCE(?,tags_json),updated_at=? WHERE id=?").bind(b.name??null,b.description??null,b.about??null,b.repository??null,b.homepage??null,b.source_url??null,b.community_url??null,b.featured===undefined?null:(b.featured?1:0),b.hidden===undefined?null:(b.hidden?1:0),b.developers?JSON.stringify(b.developers):null,b.tags?JSON.stringify(b.tags):null,now(),decodeURIComponent(edit[1])).run();
       await audit(env,user.id,"edit-mod","mod",edit[1],b);return json({ok:true});
     }
     const del=path.match(/^\/api\/admin\/mods\/([^/]+)$/);
