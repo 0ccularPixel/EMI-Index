@@ -160,9 +160,24 @@ async function route(req: Request, env: Env): Promise<Response> {
   }
   if(path==="/v1/developers" && method==="GET") return envelope({data:[],count:0});
   if(path==="/v1/mods/updates" && method==="GET") {
+    const ids=(url.searchParams.get("ids")||"").split(";").filter(Boolean).slice(0,200);
+    const platform=url.searchParams.get("platform")||"win";
+    const gd=url.searchParams.get("gd")||"";
     const geode=url.searchParams.get("geode")||"0.0.0";
+    const updates=[];
+    for(const modId of ids) {
+      const versions=await env.DB.prepare("SELECT * FROM versions WHERE mod_id=? AND status='accepted' ORDER BY created_at DESC").bind(modId).all();
+      const compatible=(versions.results as any[]).find(v=>{
+        const map=JSON.parse(v.gd_json||"{}"), target=map[platform];
+        const gdOk=!target || target==="*" || target===gd;
+        const req=String(v.geode||"*");
+        const geodeOk=req==="*" || req===geode || req.split(".")[0]===geode.split(".")[0];
+        return gdOk && geodeOk;
+      });
+      if(compatible) updates.push({id:modId,version:compatible.version,download_link:compatible.download_url,replacement:null,dependencies:JSON.parse(compatible.dependencies_json||"[]"),incompatibilities:JSON.parse(compatible.incompatibilities_json||"[]")});
+    }
     const major=Number(geode.split(".")[0]||0);
-    return envelope(major>=5?{updates:[],deprecations:[]} : []);
+    return envelope(major>=5?{updates,deprecations:[]} : updates);
   }
   const one=path.match(/^\/v1\/mods\/([^/]+)$/);
   if(one && method==="GET") {
