@@ -1,4 +1,5 @@
-import { unzipSync, strFromU8 } from "fflate";
+import { inflateSync, strFromU8 } from "fflate";
+import { decompress as zstdDecompress } from "fzstd";
 
 interface Env {
   DB: D1Database;
@@ -126,9 +127,57 @@ function inspectZip(data:Uint8Array) {
   }
   if(!hasMetadata) throw new Error("The .geode package does not contain a root mod.json.");
 }
+async function resolveLatestGeodeAsset(repository:string) {
+  const match=repository.trim().match(/^(?:https:\/\/github\.com\/)?([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/?$/);
+  if(!match) throw new Error("Enter a GitHub repository as username/repository.");
+  const owner=match[1],repo=match[2].replace(/\.git$/i,"");
+  const response=await fetch(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/latest`,{headers:{accept:"application/vnd.github+json","user-agent":"EMI-Index"}});
+  if(response.status===404) throw new Error("No published GitHub release was found for that repository.");
+  if(!response.ok) throw new Error(`GitHub release lookup failed (HTTP ${response.status}).`);
+  const release:any=await response.json();
+  const assets=Array.isArray(release.assets)?release.assets:[];
+  const packages=assets.filter((asset:any)=>typeof asset.name==="string" && asset.name.toLowerCase().endsWith(".geode") && typeof asset.browser_download_url==="string");
+  if(!packages.length) throw new Error("The latest GitHub release has no .geode package asset.");
+  if(packages.length>1) throw new Error("The latest release contains multiple .geode assets. Please make sure the repository's latest release has only one .geode asset.");
+  return {url:String(packages[0].browser_download_url),filename:String(packages[0].name),repository:`https://github.com/${owner}/${repo}`};
+}
+function extractPackageFiles(data:Uint8Array) {
+  const view=new DataView(data.buffer,data.byteOffset,data.byteLength);
+  let end=-1;
+  for(let i=data.byteLength-22;i>=Math.max(0,data.byteLength-65557);i--) if(view.getUint32(i,true)===0x06054b50){end=i;break;}
+  if(end<0) throw new Error("Invalid .geode ZIP archive.");
+  const entries=view.getUint16(end+10,true),directoryOffset=view.getUint32(end+16,true);
+  if(entries===0xffff || directoryOffset===0xffffffff) throw new Error("ZIP64 packages are not supported by this upload validator.");
+  const wanted=new Set(["mod.json","about.md","changelog.md","logo.png"]);
+  const files:Record<string,Uint8Array>=Object.create(null);
+  let offset=directoryOffset;
+  for(let i=0;i<entries;i++) {
+    if(offset+46>data.byteLength || view.getUint32(offset,true)!==0x02014b50) throw new Error("Invalid ZIP central directory.");
+    const method=view.getUint16(offset+10,true),compressed=view.getUint32(offset+20,true),uncompressed=view.getUint32(offset+24,true);
+    const nameLength=view.getUint16(offset+28,true),extraLength=view.getUint16(offset+30,true),commentLength=view.getUint16(offset+32,true),localOffset=view.getUint32(offset+42,true);
+    const name=strFromU8(data.subarray(offset+46,offset+46+nameLength));
+    if(wanted.has(name)) {
+      if(uncompressed===0xffffffff || compressed===0xffffffff || localOffset===0xffffffff) throw new Error("ZIP64 entries are not supported.");
+      if(localOffset+30>data.byteLength || view.getUint32(localOffset,true)!==0x04034b50) throw new Error("Invalid ZIP local file header.");
+      const localNameLength=view.getUint16(localOffset+26,true),localExtraLength=view.getUint16(localOffset+28,true);
+      const start=localOffset+30+localNameLength+localExtraLength,endData=start+compressed;
+      if(endData>data.byteLength) throw new Error("ZIP entry extends beyond the package.");
+      const packed=data.subarray(start,endData);
+      let unpacked:Uint8Array;
+      if(method===0) unpacked=packed.slice();
+      else if(method===8) unpacked=inflateSync(packed,{out:new Uint8Array(uncompressed)});
+      else if(method===93) unpacked=zstdDecompress(packed);
+      else throw new Error(`Unsupported ZIP compression method ${method} for ${name}.`);
+      if(unpacked.byteLength!==uncompressed) throw new Error(`Invalid decompressed size for ${name}.`);
+      files[name]=unpacked;
+    }
+    offset+=46+nameLength+extraLength+commentLength;
+  }
+  return files;
+}
 function parsePackage(buf: Uint8Array): ModMeta {
   inspectZip(buf);
-  const files=unzipSync(buf);
+  const files=extractPackageFiles(buf);
   if(!files["mod.json"]) throw new Error("The .geode package does not contain a root mod.json.");
   if(files["mod.json"].byteLength>128*1024) throw new Error("mod.json exceeds the 128 KB metadata limit.");
   const meta=JSON.parse(strFromU8(files["mod.json"])) as ModMeta;
@@ -328,13 +377,14 @@ async function route(req: Request, env: Env): Promise<Response> {
     if(!user) return fail("Sign in with GitHub to submit a mod.",401);
     const recent=await env.DB.prepare("SELECT COUNT(*) AS n FROM submissions WHERE submitter_id=? AND created_at > datetime('now','-1 day')").bind(user.id).first<number>("n")||0;
     if(recent>=20) return fail("Submission limit reached. Try again later.",429);
-    const body:any=await req.json(); const source=String(body.download_url||"").trim();
-    if(!safeReleaseUrl(source)) return fail("Use a direct HTTPS GitHub Release asset URL for a .geode file.");
+    const body:any=await req.json(); const repository=String(body.repository||"").trim();
+    let release:{url:string;filename:string;repository:string};
+    try{release=await resolveLatestGeodeAsset(repository);}catch(e){return fail(e instanceof Error?e.message:String(e),422);}
+    const source=release.url,filename=release.filename;
+    if(!safeReleaseUrl(source)) return fail("The selected release asset is not a valid GitHub release download.");
     const max=Number(env.MAX_PACKAGE_BYTES||33554432);
     let buf:ArrayBuffer;try{buf=await fetchReleaseAsset(source,max);}catch(e){return fail(e instanceof Error?e.message:String(e),422);}
     if(buf.byteLength===0) return fail("Package is empty.",413);
-    const filename=new URL(source).pathname.split("/").pop()||"mod.geode";
-    if(!filename.toLowerCase().endsWith(".geode")) return fail("The release asset must have a .geode filename.");
     let meta:ModMeta; try{meta=parsePackage(new Uint8Array(buf));}catch(e){return fail(String(e),422);}
     if(meta.id.startsWith("geode.") && !isAdmin(user,env)) return fail("The geode.* namespace is reserved for index administrators.",403);
     const hash=await sha256(buf), vt=await scanVirusTotal(buf,filename,env);
