@@ -64,7 +64,36 @@ function cors(req: Request, env: Env, response: Response) {
 }
 function slug(s: string) { return s.toLowerCase().replace(/[^a-z0-9._-]+/g,"-").replace(/^-+|-+$/g,"").slice(0,100); }
 function safeReleaseUrl(value: string) {
-  try { const u=new URL(value); return u.protocol==="https:" && (u.hostname==="github.com" || u.hostname==="objects.githubusercontent.com" || u.hostname.endsWith(".githubusercontent.com")) && u.pathname.includes("/releases/"); } catch { return false; }
+  try { const u=new URL(value); return u.protocol==="https:" && u.hostname==="github.com" && u.pathname.includes("/releases/download/"); } catch { return false; }
+}
+async function fetchReleaseAsset(source:string,maxBytes:number) {
+  let current=new URL(source), response:Response|undefined;
+  const allowed=new Set(["github.com","objects.githubusercontent.com","release-assets.githubusercontent.com","github-releases.githubusercontent.com"]);
+  for(let hop=0;hop<5;hop++) {
+    if(current.protocol!=="https:" || !allowed.has(current.hostname)) throw new Error("Release redirected to an unsupported host.");
+    response=await fetch(current.toString(),{redirect:"manual",headers:{"user-agent":"EMI-Index"}});
+    if(response.status>=300 && response.status<400) {
+      const location=response.headers.get("location");
+      if(!location) throw new Error("GitHub release returned an invalid redirect.");
+      current=new URL(location,current);
+      continue;
+    }
+    break;
+  }
+  if(!response || !response.ok) throw new Error(`Release download failed (HTTP ${response?.status||0}).`);
+  const length=Number(response.headers.get("content-length")||0);
+  if(length>maxBytes) throw new Error("Package exceeds the configured size limit.");
+  if(!response.body) throw new Error("GitHub returned an empty release response.");
+  const reader=response.body.getReader(),chunks:Uint8Array[]=[];let total=0;
+  while(true) {
+    const part=await reader.read();if(part.done)break;
+    total+=part.value.byteLength;
+    if(total>maxBytes) {await reader.cancel();throw new Error("Package exceeds the configured size limit.");}
+    chunks.push(part.value);
+  }
+  const result=new Uint8Array(total);let offset=0;
+  for(const chunk of chunks){result.set(chunk,offset);offset+=chunk.byteLength;}
+  return result.buffer;
 }
 async function sha256(buf: ArrayBuffer) {
   const h=await crypto.subtle.digest("SHA-256",buf);
@@ -247,10 +276,9 @@ async function route(req: Request, env: Env): Promise<Response> {
     if(!user) return fail("Sign in with GitHub to submit a mod.",401);
     const body:any=await req.json(); const source=String(body.download_url||"").trim();
     if(!safeReleaseUrl(source)) return fail("Use a direct HTTPS GitHub Release asset URL for a .geode file.");
-    const response=await fetch(source,{redirect:"follow",headers:{"user-agent":"EMI-Index"}});
-    if(!response.ok) return fail(`Release download failed (HTTP ${response.status}).`,422);
-    const buf=await response.arrayBuffer(), max=Number(env.MAX_PACKAGE_BYTES||52428800);
-    if(buf.byteLength===0 || buf.byteLength>max) return fail("Package is empty or exceeds the configured size limit.",413);
+    const max=Number(env.MAX_PACKAGE_BYTES||33554432);
+    let buf:ArrayBuffer;try{buf=await fetchReleaseAsset(source,max);}catch(e){return fail(e instanceof Error?e.message:String(e),422);}
+    if(buf.byteLength===0) return fail("Package is empty.",413);
     const filename=new URL(source).pathname.split("/").pop()||"mod.geode";
     if(!filename.toLowerCase().endsWith(".geode")) return fail("The release asset must have a .geode filename.");
     let meta:ModMeta; try{meta=parsePackage(new Uint8Array(buf));}catch(e){return fail(String(e),422);}
