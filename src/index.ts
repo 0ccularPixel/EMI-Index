@@ -155,8 +155,10 @@ function extractPackageFiles(data:Uint8Array) {
     if(offset+46>data.byteLength || view.getUint32(offset,true)!==0x02014b50) throw new Error("Invalid ZIP central directory.");
     const method=view.getUint16(offset+10,true),compressed=view.getUint32(offset+20,true),uncompressed=view.getUint32(offset+24,true);
     const nameLength=view.getUint16(offset+28,true),extraLength=view.getUint16(offset+30,true),commentLength=view.getUint16(offset+32,true),localOffset=view.getUint32(offset+42,true);
-    const name=strFromU8(data.subarray(offset+46,offset+46+nameLength));
-    if(wanted.has(name)) {
+    const name=strFromU8(data.subarray(offset+46,offset+46+nameLength)).replace(/\\/g,"/");
+    const basename=name.split("/").pop()?.toLowerCase()||"";
+    const targetName=wanted.has(name) ? name : basename==="logo.png" ? "logo.png" : null;
+    if(targetName) {
       if(uncompressed===0xffffffff || compressed===0xffffffff || localOffset===0xffffffff) throw new Error("ZIP64 entries are not supported.");
       if(localOffset+30>data.byteLength || view.getUint32(localOffset,true)!==0x04034b50) throw new Error("Invalid ZIP local file header.");
       const localNameLength=view.getUint16(localOffset+26,true),localExtraLength=view.getUint16(localOffset+28,true);
@@ -169,7 +171,7 @@ function extractPackageFiles(data:Uint8Array) {
       else if(method===93) unpacked=zstdDecompress(packed);
       else throw new Error(`Unsupported ZIP compression method ${method} for ${name}.`);
       if(unpacked.byteLength!==uncompressed) throw new Error(`Invalid decompressed size for ${name}.`);
-      files[name]=unpacked;
+      files[targetName]=unpacked;
     }
     offset+=46+nameLength+extraLength+commentLength;
   }
@@ -401,11 +403,27 @@ async function route(req: Request, env: Env): Promise<Response> {
   }
   const logo=path.match(/^\/v1\/mods\/([^/]+)\/logo$/);
   if(logo && method==="GET") {
-    const row=await env.DB.prepare("SELECT logo_key FROM mods WHERE id=? AND hidden=0").bind(decodeURIComponent(logo[1])).first<any>();
-    if(!row?.logo_key) return new Response(null,{status:404});
-    const object=await env.PACKAGES.get(row.logo_key);
-    if(!object) return new Response(null,{status:404});
-    return new Response(object.body,{headers:{"content-type":"image/png","cache-control":"public, max-age=3600"}});
+    const modId=decodeURIComponent(logo[1]);
+    const row=await env.DB.prepare("SELECT logo_key FROM mods WHERE id=? AND hidden=0").bind(modId).first<any>();
+    if(!row) return new Response(null,{status:404});
+    if(row.logo_key) {
+      const saved=await env.PACKAGES.get(row.logo_key);
+      if(saved) return new Response(saved.body,{headers:{"content-type":"image/png","cache-control":"public, max-age=3600"}});
+    }
+    // Backfill logos for packages uploaded before logo extraction was fixed.
+    const latest=await env.DB.prepare("SELECT package_key,version,sha256 FROM versions WHERE mod_id=? AND status='accepted' AND package_key IS NOT NULL ORDER BY created_at DESC LIMIT 1").bind(modId).first<any>();
+    if(!latest?.package_key) return new Response(null,{status:404});
+    const pkg=await env.PACKAGES.get(latest.package_key);
+    if(!pkg) return new Response(null,{status:404});
+    try {
+      const files=extractPackageFiles(new Uint8Array(await pkg.arrayBuffer()));
+      const logoBytes=files["logo.png"];
+      if(!logoBytes) return new Response(null,{status:404});
+      const key=`logos/${slug(modId)}/${slug(latest.version)}-${String(latest.sha256||"").slice(0,12)}.png`;
+      await env.PACKAGES.put(key,logoBytes,{httpMetadata:{contentType:"image/png"}});
+      await env.DB.prepare("UPDATE mods SET logo_key=?,updated_at=? WHERE id=?").bind(key,now(),modId).run();
+      return new Response(logoBytes,{headers:{"content-type":"image/png","cache-control":"public, max-age=3600"}});
+    } catch { return new Response(null,{status:404}); }
   }
 
   const packageDownload=path.match(/^\/v1\/packages\/([^/]+)\/([^/]+)$/);
