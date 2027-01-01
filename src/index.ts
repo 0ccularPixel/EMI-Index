@@ -43,7 +43,7 @@ async function sessionToken(user: User, env: Env) {
 async function getUser(req: Request, env: Env): Promise<User | null> {
   const raw = req.headers.get("cookie") || "";
   const cookieToken = raw.split(";").map(x=>x.trim()).find(x=>x.startsWith("emi_session="))?.slice(12);
-  const token = (req.headers.get("authorization") || "").replace(/^Bearer\\s+/i,"") || cookieToken;
+  const token = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i,"") || cookieToken;
   if (!token || !env.SESSION_SECRET) return null;
   const [payload, signature] = token.split(".");
   if (!payload || !signature || await sign(payload, env.SESSION_SECRET) !== signature) return null;
@@ -181,9 +181,9 @@ function compareVersion(a:string,b:string) {
 function geodeSatisfies(version:string,range:string) {
   if(!range || range==="*" || range==="latest") return true;
   return range.split("||").some(part=>{
-    const terms=part.trim().split(/\\s+/).filter(Boolean);
+    const terms=part.trim().split(/\s+/).filter(Boolean);
     return terms.every(term=>{
-      const m=term.match(/^(>=|<=|>|<|=|\\^|~)?v?(\\d+(?:\\.\\d+){0,2})/);
+      const m=term.match(/^(>=|<=|>|<|=|\^|~)?v?(\d+(?:\.\d+){0,2})/);
       if(!m) return true;
       const op=m[1]||"=", cmp=compareVersion(version,m[2]);
       if(op===">=") return cmp>=0;
