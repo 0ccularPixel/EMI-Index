@@ -411,8 +411,9 @@ async function route(req: Request, env: Env): Promise<Response> {
   const packageDownload=path.match(/^\/v1\/packages\/([^/]+)\/([^/]+)$/);
   if(packageDownload && method==="GET") {
     const modId=decodeURIComponent(packageDownload[1]),version=decodeURIComponent(packageDownload[2]);
-    const row=await env.DB.prepare("SELECT package_key FROM versions WHERE mod_id=? AND version=? AND status='accepted'").bind(modId,version).first<any>();
+    const row=await env.DB.prepare("SELECT id,package_key FROM versions WHERE mod_id=? AND version=? AND status='accepted'").bind(modId,version).first<any>();
     if(!row?.package_key) return fail("Package not found.",404);
+    await env.DB.prepare("UPDATE versions SET download_count=download_count+1 WHERE id=?").bind(row.id).run();
     const object=await env.PACKAGES.get(row.package_key);
     if(!object) return fail("Package file is missing.",404);
     return new Response(object.body,{headers:{"content-type":"application/octet-stream","content-disposition":`attachment; filename="${slug(modId)}-${slug(version)}.geode"`,"cache-control":"public, max-age=3600"}});
