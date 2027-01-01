@@ -207,14 +207,14 @@ function geodeMod(row: any, versions: any[]) {
     id:row.id, repository:row.repository || null, featured:!!row.featured,
     developers:JSON.parse(row.developers_json || "[]").map((username:string)=>({id:developerId(username),username,display_name:username,is_owner:false})),
     download_count:accepted.reduce((n,v)=>n+Number(v.download_count||0),0),
-    tags:JSON.parse(row.tags_json||"[]"), versions:versions.map(geodeVersion),
+    tags:JSON.parse(row.tags_json||"[]"), versions:versions.map(v=>geodeVersion(v,row.name)),
     about:row.about||row.description||"", changelog:accepted[0]?.changelog||"",
     created_at:row.created_at,updated_at:row.updated_at,
     links:{community:row.community_url||null,homepage:row.homepage||null,source:row.source_url||null}
   };
 }
-function geodeVersion(v:any) {
-  return {name:v.version,download_count:Number(v.download_count||0),description:v.description||"",early_load:!!v.early_load,api:!!v.api,geode:v.geode||"*",version:v.version,download_link:v.download_url,hash:v.sha256,gd:JSON.parse(v.gd_json||"{}"),mod_id:v.mod_id,dependencies:JSON.parse(v.dependencies_json||"[]"),incompatibilities:JSON.parse(v.incompatibilities_json||"[]"),status:v.status,direct_download_link:v.download_url,info:v.scan_status,created_at:v.created_at,updated_at:v.updated_at};
+function geodeVersion(v:any,modName:string) {
+  return {name:modName,download_count:Number(v.download_count||0),description:v.description||"",early_load:!!v.early_load,requires_patching:!!v.requires_patching,api:!!v.api,geode:v.geode||"*",version:v.version,download_link:v.download_url,hash:v.sha256,gd:JSON.parse(v.gd_json||"{}"),mod_id:v.mod_id,dependencies:JSON.parse(v.dependencies_json||"[]"),incompatibilities:JSON.parse(v.incompatibilities_json||"[]"),status:v.status,direct_download_link:v.download_url,info:v.scan_status,created_at:v.created_at,updated_at:v.updated_at};
 }
 async function listMods(url: URL, env: Env) {
   const page=Math.max(1,Number(url.searchParams.get("page")||1)), per=Math.min(100,Math.max(1,Number(url.searchParams.get("per_page")||url.searchParams.get("limit")||20)));
@@ -309,8 +309,10 @@ async function route(req: Request, env: Env): Promise<Response> {
   }
   const versions=path.match(/^\/v1\/mods\/([^/]+)\/versions$/);
   if(versions && method==="GET") {
+    const mod=await env.DB.prepare("SELECT name FROM mods WHERE id=? AND hidden=0").bind(decodeURIComponent(versions[1])).first<any>();
+    if(!mod) return fail("Mod not found.",404);
     const r=await env.DB.prepare("SELECT * FROM versions WHERE mod_id=? AND status='accepted' ORDER BY created_at DESC").bind(decodeURIComponent(versions[1])).all();
-    return envelope({data:r.results.map(geodeVersion),count:r.results.length});
+    return envelope({data:r.results.map(v=>geodeVersion(v,mod.name)),count:r.results.length});
   }
   const logo=path.match(/^\/v1\/mods\/([^/]+)\/logo$/);
   if(logo && method==="GET") {
@@ -354,7 +356,7 @@ async function route(req: Request, env: Env): Promise<Response> {
     }
     const metadataSnapshot:any={...meta,logo_key:logoKey};delete metadataSnapshot.logo;
     const status=publish?"accepted":"pending";
-    await env.DB.prepare("INSERT INTO versions(id,mod_id,version,geode,gd_json,description,changelog,download_url,package_key,sha256,size_bytes,status,scan_status,scan_id,scan_json,metadata_json,early_load,api,dependencies_json,incompatibilities_json,submitter_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(versionId,modId,meta.version,String(meta.geode||"*"),JSON.stringify(meta.gd||{}),String(meta.description||""),String(meta.changelog||""),source,packageKey,hash,buf.byteLength,status,scanStatus,vt.id,JSON.stringify(vt.report),JSON.stringify(metadataSnapshot),(meta.early_load||meta["early-load"])?1:0,meta.api?1:0,JSON.stringify(normalizeRules(meta.dependencies)),JSON.stringify(normalizeRules(meta.incompatibilities)),user.id).run();
+    await env.DB.prepare("INSERT INTO versions(id,mod_id,version,geode,gd_json,description,changelog,download_url,package_key,sha256,size_bytes,status,scan_status,scan_id,scan_json,metadata_json,early_load,requires_patching,api,dependencies_json,incompatibilities_json,submitter_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(versionId,modId,meta.version,String(meta.geode||"*"),JSON.stringify(meta.gd||{}),String(meta.description||""),String(meta.changelog||""),source,packageKey,hash,buf.byteLength,status,scanStatus,vt.id,JSON.stringify(vt.report),JSON.stringify(metadataSnapshot),(meta.early_load||meta["early-load"])?1:0,meta["requires-patching"]?1:0,meta.api?1:0,JSON.stringify(normalizeRules(meta.dependencies)),JSON.stringify(normalizeRules(meta.incompatibilities)),user.id).run();
     await env.DB.prepare("INSERT INTO submissions(id,mod_id,version_id,submitter_id,source_url,state,scan_status,reason) VALUES(?,?,?,?,?,?,?,?)").bind(submissionId,modId,versionId,user.id,source,status,scanStatus,publish?null:`VirusTotal status: ${scanStatus}`).run();
     if(publish) await applyPackageMetadata(env,modId,metadataSnapshot,logoKey);
     await audit(env,user.id,"submit","version",versionId,{mod_id:modId,scan_status:scanStatus,status});
