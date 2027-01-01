@@ -340,6 +340,10 @@ async function route(req: Request, env: Env): Promise<Response> {
   }
   if(path.startsWith("/api/admin/")) {
     if(!user || !isAdmin(user,env)) return fail("Admin access required.",403);
+    if(path==="/api/admin/mods" && method==="GET") {
+      const r=await env.DB.prepare("SELECT m.id,m.name,m.description,m.featured,m.hidden,m.updated_at,(SELECT v.version FROM versions v WHERE v.mod_id=m.id AND v.status='accepted' ORDER BY v.created_at DESC LIMIT 1) AS latest_version FROM mods m ORDER BY m.updated_at DESC LIMIT 500").all();
+      return json({data:r.results});
+    }
     if(path==="/api/admin/submissions" && method==="GET") {
       const r=await env.DB.prepare("SELECT s.*,m.name,v.version,v.scan_status,v.scan_json,v.sha256,u.login submitter FROM submissions s JOIN mods m ON m.id=s.mod_id JOIN versions v ON v.id=s.version_id JOIN users u ON u.github_id=s.submitter_id ORDER BY s.created_at DESC LIMIT 200").all();
       return json({data:r.results});
