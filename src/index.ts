@@ -199,6 +199,9 @@ async function route(req: Request, env: Env): Promise<Response> {
     const existing=await env.DB.prepare("SELECT id FROM mods WHERE id=?").bind(meta.id).first();
     const modId=meta.id;
     if(!existing) await env.DB.prepare("INSERT INTO mods(id,name,description,repository,homepage,source_url,community_url,developers_json,tags_json) VALUES(?,?,?,?,?,?,?,?,?)").bind(modId,meta.name,String(meta.description||""),String(meta.repository||""),meta.links?.homepage||null,meta.links?.source||null,meta.links?.community||null,JSON.stringify(developers(meta)),JSON.stringify(meta.tags||[])).run();
+    const duplicate=await env.DB.prepare("SELECT id FROM versions WHERE mod_id=? AND version=?").bind(modId,meta.version).first();
+    if(duplicate) return fail("This mod version has already been submitted.",409);
+    if(existing) await env.DB.prepare("UPDATE mods SET name=?,description=?,repository=?,homepage=?,source_url=?,community_url=?,developers_json=?,tags_json=?,updated_at=? WHERE id=?").bind(meta.name,String(meta.description||""),String(meta.repository||""),meta.links?.homepage||null,meta.links?.source||null,meta.links?.community||null,JSON.stringify(developers(meta)),JSON.stringify(meta.tags||[]),now(),modId).run();
     const packageKey=`mods/${slug(modId)}/${slug(meta.version)}-${hash.slice(0,12)}.geode`;
     await env.PACKAGES.put(packageKey,buf,{httpMetadata:{contentType:"application/octet-stream"}});
     const status=publish?"accepted":"pending";
