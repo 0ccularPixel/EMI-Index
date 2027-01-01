@@ -159,7 +159,11 @@ async function route(req: Request, env: Env): Promise<Response> {
     return envelope(r.results.map((x:any)=>({name:x.name,description:"",color:"#777777",mod_count:0})));
   }
   if(path==="/v1/developers" && method==="GET") return envelope({data:[],count:0});
-  if(path==="/v1/mods/updates" && method==="GET") return envelope({data:[],count:0});
+  if(path==="/v1/mods/updates" && method==="GET") {
+    const geode=url.searchParams.get("geode")||"0.0.0";
+    const major=Number(geode.split(".")[0]||0);
+    return envelope(major>=5?{updates:[],deprecations:[]} : []);
+  }
   const one=path.match(/^\/v1\/mods\/([^/]+)$/);
   if(one && method==="GET") {
     const row=await env.DB.prepare("SELECT * FROM mods WHERE id=? AND hidden=0").bind(decodeURIComponent(one[1])).first();
