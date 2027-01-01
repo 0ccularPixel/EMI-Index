@@ -58,6 +58,6 @@ The Worker cannot be deployed until the Cloudflare account-specific D1 ID, OAuth
 
 ## Security and publishing behavior
 
-Submissions are downloaded from GitHub Release asset URLs, size-limited, parsed as ZIP archives, checked for required metadata, SHA-256 hashed and uploaded to R2. VirusTotal analysis is recorded with the submission. A completed scan with zero malicious and suspicious detections can publish automatically. All other outcomes remain pending when scanning is required. Admin review is still available.
+Submissions are downloaded from GitHub Release asset URLs with redirect-host validation, limited to 32 MB compressed and 64 MB uncompressed, parsed as ZIP archives, checked for required metadata, SHA-256 hashed and uploaded to R2. Each GitHub account is limited to 20 submissions per rolling day. VirusTotal pending analyses are rechecked by a five-minute Worker cron. VirusTotal analysis is recorded with the submission. A completed scan with zero malicious and suspicious detections can publish automatically. All other outcomes remain pending when scanning is required. Admin review is still available.
 
 This is an initial deployable backend foundation. Before public launch, complete end-to-end testing against the current Geode client request set, configure rate limiting/abuse protection, and verify VirusTotal file-size and quota behavior for your account. The index owner's GitHub account ID is preconfigured in `wrangler.toml` as the only admin; only that account sees moderator tools and can edit, unpublish or moderate any mod.
