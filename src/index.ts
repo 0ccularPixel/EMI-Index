@@ -196,11 +196,16 @@ function geodeSatisfies(version:string,range:string) {
     });
   });
 }
+function developerId(name:string) {
+  let hash=2166136261;
+  for(const ch of name.toLowerCase()) hash=Math.imul(hash^ch.charCodeAt(0),16777619);
+  return (hash>>>0)%2147483647 || 1;
+}
 function geodeMod(row: any, versions: any[]) {
   const accepted=versions.filter(v=>v.status==="accepted");
   return {
     id:row.id, repository:row.repository || null, featured:!!row.featured,
-    developers:JSON.parse(row.developers_json || "[]").map((username:string,i:number)=>({id:i+1,username,display_name:username,is_owner:false})),
+    developers:JSON.parse(row.developers_json || "[]").map((username:string)=>({id:developerId(username),username,display_name:username,is_owner:false})),
     download_count:accepted.reduce((n,v)=>n+Number(v.download_count||0),0),
     tags:JSON.parse(row.tags_json||"[]"), versions:versions.map(geodeVersion),
     about:row.about||row.description||"", changelog:accepted[0]?.changelog||"",
@@ -255,7 +260,22 @@ async function route(req: Request, env: Env): Promise<Response> {
     const r=await env.DB.prepare("SELECT DISTINCT j.value AS name FROM mods, json_each(mods.tags_json) j WHERE hidden=0 ORDER BY name").all();
     return envelope(r.results.map((x:any)=>({name:x.name,description:"",color:"#777777",mod_count:0})));
   }
-  if(path==="/v1/developers" && method==="GET") return envelope({data:[],count:0});
+  if(path==="/v1/developers" && method==="GET") {
+    const page=Math.max(1,Number(url.searchParams.get("page")||1)),per=Math.min(100,Math.max(1,Number(url.searchParams.get("per_page")||10))),query=(url.searchParams.get("query")||"").toLowerCase();
+    const rows=await env.DB.prepare("SELECT developers_json FROM mods WHERE hidden=0").all();
+    const names=new Set<string>();
+    for(const row of rows.results as any[]) for(const name of JSON.parse(row.developers_json||"[]")) names.add(String(name));
+    const data=[...names].filter(name=>name.toLowerCase().includes(query)).sort((a,b)=>a.localeCompare(b)).map(username=>({id:developerId(username),username,display_name:username,verified:false,admin:false,github_id:null}));
+    return envelope({data:data.slice((page-1)*per,page*per),count:data.length});
+  }
+  const developer=path.match(/^\\/v1\\/developers\\/([^/]+)$/);
+  if(developer && method==="GET") {
+    const rows=await env.DB.prepare("SELECT developers_json FROM mods WHERE hidden=0").all();
+    const names=new Set<string>();for(const row of rows.results as any[])for(const name of JSON.parse(row.developers_json||"[]"))names.add(String(name));
+    const username=[...names].find(name=>name===decodeURIComponent(developer[1])||String(developerId(name))===developer[1]);
+    if(!username)return fail("Developer not found.",404);
+    return envelope({id:developerId(username),username,display_name:username,verified:false,admin:false,github_id:null});
+  }
   if(path==="/v1/mods/updates" && method==="GET") {
     const ids=(url.searchParams.get("ids")||"").split(";").filter(Boolean).slice(0,200);
     const platform=url.searchParams.get("platform")||"win";
