@@ -35,14 +35,15 @@ async function sign(value: string, secret: string) {
   const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name:"HMAC", hash:"SHA-256" }, false, ["sign"]);
   return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(value))));
 }
-async function sessionCookie(user: User, env: Env) {
+async function sessionToken(user: User, env: Env) {
   const exp = Math.floor(Date.now()/1000) + Number(env.SESSION_TTL_SECONDS || 604800);
   const payload = b64url(enc.encode(JSON.stringify({ ...user, exp })));
-  return `emi_session=${payload}.${await sign(payload, env.SESSION_SECRET)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${env.SESSION_TTL_SECONDS || 604800}`;
+  return payload + "." + await sign(payload, env.SESSION_SECRET);
 }
 async function getUser(req: Request, env: Env): Promise<User | null> {
   const raw = req.headers.get("cookie") || "";
-  const token = raw.split(";").map(x=>x.trim()).find(x=>x.startsWith("emi_session="))?.slice(12);
+  const cookieToken = raw.split(";").map(x=>x.trim()).find(x=>x.startsWith("emi_session="))?.slice(12);
+  const token = (req.headers.get("authorization") || "").replace(/^Bearer\\s+/i,"") || cookieToken;
   if (!token || !env.SESSION_SECRET) return null;
   const [payload, signature] = token.split(".");
   if (!payload || !signature || await sign(payload, env.SESSION_SECRET) !== signature) return null;
@@ -58,7 +59,7 @@ function cors(req: Request, env: Env, response: Response) {
   const h=new Headers(response.headers);
   if (origin === env.APP_ORIGIN) { h.set("access-control-allow-origin",origin); h.set("access-control-allow-credentials","true"); h.set("vary","Origin"); }
   h.set("access-control-allow-methods","GET,POST,PATCH,DELETE,OPTIONS");
-  h.set("access-control-allow-headers","content-type");
+  h.set("access-control-allow-headers","content-type,authorization");
   return new Response(response.body,{status:response.status,headers:h});
 }
 function slug(s: string) { return s.toLowerCase().replace(/[^a-z0-9._-]+/g,"-").replace(/^-+|-+$/g,"").slice(0,100); }
@@ -117,8 +118,8 @@ async function listMods(url: URL, env: Env) {
   const page=Math.max(1,Number(url.searchParams.get("page")||1)), per=Math.min(100,Math.max(1,Number(url.searchParams.get("per_page")||url.searchParams.get("limit")||20)));
   const q=(url.searchParams.get("query")||"").trim(), tag=url.searchParams.get("tags"), developer=url.searchParams.get("developer");
   const status=url.searchParams.get("status")==="pending"?"pending":"accepted";
-  const rows=await env.DB.prepare(`SELECT DISTINCT m.* FROM mods m JOIN versions v ON v.mod_id=m.id WHERE m.hidden=0 AND v.status=? AND (?='' OR m.id LIKE '%'||?||'%' OR m.name LIKE '%'||?||'%' OR m.description LIKE '%'||?||'%') AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(m.tags_json) WHERE value=?)) AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(m.developers_json) WHERE value=?)) ORDER BY m.featured DESC,m.updated_at DESC LIMIT ? OFFSET ?`).bind(status,q,q,q,q,q,tag,tag,developer,developer,per,(page-1)*per).all();
-  const total=await env.DB.prepare("SELECT COUNT(DISTINCT m.id) AS n FROM mods m JOIN versions v ON v.mod_id=m.id WHERE m.hidden=0 AND v.status=? AND (?='' OR m.id LIKE '%'||?||'%' OR m.name LIKE '%'||?||'%' OR m.description LIKE '%'||?||'%')").bind(status,q,q,q,q,q).first<number>("n") || 0;
+  const rows=await env.DB.prepare(`SELECT DISTINCT m.* FROM mods m JOIN versions v ON v.mod_id=m.id WHERE m.hidden=0 AND v.status=? AND (?='' OR m.id LIKE '%'||?||'%' OR m.name LIKE '%'||?||'%' OR m.description LIKE '%'||?||'%') AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(m.tags_json) WHERE value=?)) AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(m.developers_json) WHERE value=?)) ORDER BY m.featured DESC,m.updated_at DESC LIMIT ? OFFSET ?`).bind(status,q,q,q,q,tag,tag,developer,developer,per,(page-1)*per).all();
+  const total=await env.DB.prepare("SELECT COUNT(DISTINCT m.id) AS n FROM mods m JOIN versions v ON v.mod_id=m.id WHERE m.hidden=0 AND v.status=? AND (?='' OR m.id LIKE '%'||?||'%' OR m.name LIKE '%'||?||'%' OR m.description LIKE '%'||?||'%')").bind(status,q,q,q,q).first<number>("n") || 0;
   const out=[];
   for(const row of rows.results){const vs=await env.DB.prepare("SELECT * FROM versions WHERE mod_id=? AND status=? ORDER BY created_at DESC").bind((row as any).id,status).all();out.push(geodeMod(row,vs.results));}
   return envelope({data:out,count:total});
@@ -143,10 +144,11 @@ async function route(req: Request, env: Env): Promise<Response> {
     if(!profileRes.ok) return fail("Unable to retrieve GitHub account.",401);
     const p:any=await profileRes.json(); const u:User={id:String(p.id),login:p.login,name:p.name||null,avatar:p.avatar_url||null,admin:(env.ADMIN_GITHUB_IDS||"").split(",").map(x=>x.trim()).includes(String(p.id))};
     await env.DB.prepare("INSERT INTO users(github_id,login,display_name,avatar_url,last_seen_at) VALUES(?,?,?,?,?) ON CONFLICT(github_id) DO UPDATE SET login=excluded.login,display_name=excluded.display_name,avatar_url=excluded.avatar_url,last_seen_at=excluded.last_seen_at").bind(u.id,u.login,u.name,u.avatar,now()).run();
-    return new Response(null,{status:302,headers:{location:env.APP_ORIGIN+"/", "set-cookie":await sessionCookie(u,env)+"; SameSite=Lax; Path=/, emi_oauth_state=; Max-Age=0; Path=/auth/github/callback"}});
+    const tokenValue=await sessionToken(u,env);
+    return new Response(null,{status:302,headers:{location:env.APP_ORIGIN+"/#session="+encodeURIComponent(tokenValue),"cache-control":"no-store","set-cookie":"emi_oauth_state=; HttpOnly; Secure; SameSite=Lax; Path=/auth/github/callback; Max-Age=0"}});
   }
   if(path==="/auth/me" && method==="GET") {const u=await getUser(req,env);return json({user:u?{...u,admin:isAdmin(u,env)}:null});}
-  if(path==="/auth/logout" && method==="POST") return json({ok:true},{ } as any,{"set-cookie":"emi_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0"});
+  if(path==="/auth/logout" && method==="POST") return json({ok:true});
   if(path==="/v1/mods" && method==="GET") return listMods(url,env);
   if(path==="/v1/stats" && method==="GET") {
     const mods=await env.DB.prepare("SELECT COUNT(DISTINCT m.id) n FROM mods m JOIN versions v ON v.mod_id=m.id WHERE m.hidden=0 AND v.status='accepted'").first<number>("n")||0;
