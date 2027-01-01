@@ -372,6 +372,16 @@ async function route(req: Request, env: Env): Promise<Response> {
     return new Response(object.body,{headers:{"content-type":"image/png","cache-control":"public, max-age=3600"}});
   }
 
+  const packageDownload=path.match(/^\/v1\/packages\/([^/]+)\/([^/]+)$/);
+  if(packageDownload && method==="GET") {
+    const modId=decodeURIComponent(packageDownload[1]),version=decodeURIComponent(packageDownload[2]);
+    const row=await env.DB.prepare("SELECT package_key FROM versions WHERE mod_id=? AND version=? AND status='accepted'").bind(modId,version).first<any>();
+    if(!row?.package_key) return fail("Package not found.",404);
+    const object=await env.PACKAGES.get(row.package_key);
+    if(!object) return fail("Package file is missing.",404);
+    return new Response(object.body,{headers:{"content-type":"application/octet-stream","content-disposition":`attachment; filename="${slug(modId)}-${slug(version)}.geode"`,"cache-control":"public, max-age=3600"}});
+  }
+
   const user=await requireUser(req,env);
   if(path==="/api/submissions" && method==="POST") {
     if(!user) return fail("Sign in with GitHub to submit a mod.",401);
@@ -405,6 +415,7 @@ async function route(req: Request, env: Env): Promise<Response> {
     const duplicate=await env.DB.prepare("SELECT id FROM versions WHERE mod_id=? AND version=?").bind(modId,meta.version).first();
     if(duplicate) return fail("This mod version has already been submitted.",409);
     const packageKey=`mods/${slug(modId)}/${slug(meta.version)}-${hash.slice(0,12)}.geode`;
+    const packageUrl=new URL(`/v1/packages/${encodeURIComponent(modId)}/${encodeURIComponent(meta.version)}`,req.url).toString();
     await env.PACKAGES.put(packageKey,buf,{httpMetadata:{contentType:"application/octet-stream"}});
     let logoKey:string|null=null;
     if(meta.logo) {
@@ -413,7 +424,7 @@ async function route(req: Request, env: Env): Promise<Response> {
     }
     const metadataSnapshot:any={...meta,logo_key:logoKey};delete metadataSnapshot.logo;
     const status=publish?"accepted":"pending";
-    await env.DB.prepare("INSERT INTO versions(id,mod_id,version,geode,gd_json,description,changelog,download_url,package_key,sha256,size_bytes,status,scan_status,scan_id,scan_json,metadata_json,early_load,requires_patching,api,dependencies_json,incompatibilities_json,submitter_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(versionId,modId,meta.version,String(meta.geode||"*"),JSON.stringify(meta.gd||{}),String(meta.description||""),String(meta.changelog||""),source,packageKey,hash,buf.byteLength,status,scanStatus,vt.id,JSON.stringify(vt.report),JSON.stringify(metadataSnapshot),(meta.early_load||meta["early-load"])?1:0,meta["requires-patching"]?1:0,meta.api?1:0,JSON.stringify(normalizeRules(meta.dependencies)),JSON.stringify(normalizeRules(meta.incompatibilities)),user.id).run();
+    await env.DB.prepare("INSERT INTO versions(id,mod_id,version,geode,gd_json,description,changelog,download_url,package_key,sha256,size_bytes,status,scan_status,scan_id,scan_json,metadata_json,early_load,requires_patching,api,dependencies_json,incompatibilities_json,submitter_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(versionId,modId,meta.version,String(meta.geode||"*"),JSON.stringify(meta.gd||{}),String(meta.description||""),String(meta.changelog||""),packageUrl,packageKey,hash,buf.byteLength,status,scanStatus,vt.id,JSON.stringify(vt.report),JSON.stringify(metadataSnapshot),(meta.early_load||meta["early-load"])?1:0,meta["requires-patching"]?1:0,meta.api?1:0,JSON.stringify(normalizeRules(meta.dependencies)),JSON.stringify(normalizeRules(meta.incompatibilities)),user.id).run();
     await env.DB.prepare("INSERT INTO submissions(id,mod_id,version_id,submitter_id,source_url,state,scan_status,reason) VALUES(?,?,?,?,?,?,?,?)").bind(submissionId,modId,versionId,user.id,source,status,scanStatus,publish?null:`VirusTotal status: ${scanStatus}`).run();
     if(publish) await applyPackageMetadata(env,modId,metadataSnapshot,logoKey);
     await audit(env,user.id,"submit","version",versionId,{mod_id:modId,scan_status:scanStatus,status});
