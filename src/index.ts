@@ -99,10 +99,32 @@ async function sha256(buf: ArrayBuffer) {
   const h=await crypto.subtle.digest("SHA-256",buf);
   return [...new Uint8Array(h)].map(x=>x.toString(16).padStart(2,"0")).join("");
 }
+function inspectZip(data:Uint8Array) {
+  const view=new DataView(data.buffer,data.byteOffset,data.byteLength);
+  let end=-1;
+  for(let i=data.byteLength-22;i>=Math.max(0,data.byteLength-65557);i--) {
+    if(view.getUint32(i,true)===0x06054b50){end=i;break;}
+  }
+  if(end<0) throw new Error("Invalid .geode ZIP archive.");
+  const entries=view.getUint16(end+10,true),directoryOffset=view.getUint32(end+16,true);
+  if(entries===0xffff || directoryOffset===0xffffffff) throw new Error("ZIP64 packages are not supported by this upload validator.");
+  let offset=directoryOffset,total=0,hasMetadata=false;
+  for(let i=0;i<entries;i++) {
+    if(offset+46>data.byteLength || view.getUint32(offset,true)!==0x02014b50) throw new Error("Invalid ZIP central directory.");
+    const compressed=view.getUint32(offset+20,true),uncompressed=view.getUint32(offset+24,true);
+    const nameLength=view.getUint16(offset+28,true),extraLength=view.getUint16(offset+30,true),commentLength=view.getUint16(offset+32,true);
+    if(uncompressed===0xffffffff || compressed===0xffffffff) throw new Error("ZIP64 entries are not supported.");
+    const name=strFromU8(data.subarray(offset+46,offset+46+nameLength));
+    total+=uncompressed;
+    if(total>64*1024*1024) throw new Error("The uncompressed package exceeds the 64 MB Worker safety limit.");
+    if(name==="mod.json") {hasMetadata=true;if(uncompressed>128*1024) throw new Error("mod.json exceeds the 128 KB metadata limit.");}
+    offset+=46+nameLength+extraLength+commentLength;
+  }
+  if(!hasMetadata) throw new Error("The .geode package does not contain a root mod.json.");
+}
 function parsePackage(buf: Uint8Array): ModMeta {
+  inspectZip(buf);
   const files=unzipSync(buf);
-  const total=Object.values(files).reduce((n,file)=>n+file.byteLength,0);
-  if(total>512*1024*1024) throw new Error("The uncompressed package exceeds the 512 MB safety limit.");
   if(!files["mod.json"]) throw new Error("The .geode package does not contain a root mod.json.");
   if(files["mod.json"].byteLength>128*1024) throw new Error("mod.json exceeds the 128 KB metadata limit.");
   const meta=JSON.parse(strFromU8(files["mod.json"])) as ModMeta;
