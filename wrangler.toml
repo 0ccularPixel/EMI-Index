@@ -14,7 +14,7 @@ ADMIN_GITHUB_IDS = "261376594"
 [[d1_databases]]
 binding = "DB"
 database_name = "emi-index"
-database_id = "REPLACE_WITH_CLOUDFLARE_D1_DATABASE_ID"
+database_id = "a430ee18-2e35-4429-b091-5be161cd436d"
 
 [[r2_buckets]]
 binding = "PACKAGES"
