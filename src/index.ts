@@ -268,7 +268,7 @@ async function route(req: Request, env: Env): Promise<Response> {
     const data=[...names].filter(name=>name.toLowerCase().includes(query)).sort((a,b)=>a.localeCompare(b)).map(username=>({id:developerId(username),username,display_name:username,verified:false,admin:false,github_id:null}));
     return envelope({data:data.slice((page-1)*per,page*per),count:data.length});
   }
-  const developer=path.match(/^\\/v1\\/developers\\/([^/]+)$/);
+  const developer=path.match(/^\/v1\/developers\/([^/]+)$/);
   if(developer && method==="GET") {
     const rows=await env.DB.prepare("SELECT developers_json FROM mods WHERE hidden=0").all();
     const names=new Set<string>();for(const row of rows.results as any[])for(const name of JSON.parse(row.developers_json||"[]"))names.add(String(name));
