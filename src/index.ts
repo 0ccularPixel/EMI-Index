@@ -117,6 +117,30 @@ async function scanVirusTotal(buf: ArrayBuffer, filename: string, env: Env) {
     return {status:malicious>0?"malicious":(completed>0 && result.data?.attributes?.status==="completed"?"clean":"pending"),id:scanId,report:result.data?.attributes||result};
   } catch(e) { return {status:"error",id:null,report:{message:String(e)}}; }
 }
+function compareVersion(a:string,b:string) {
+  const aa=a.replace(/^v/,"").split(/[.+-]/).slice(0,3).map(x=>Number(x)||0);
+  const bb=b.replace(/^v/,"").split(/[.+-]/).slice(0,3).map(x=>Number(x)||0);
+  for(let i=0;i<3;i++) if((aa[i]||0)!==(bb[i]||0)) return (aa[i]||0)>(bb[i]||0)?1:-1;
+  return 0;
+}
+function geodeSatisfies(version:string,range:string) {
+  if(!range || range==="*" || range==="latest") return true;
+  return range.split("||").some(part=>{
+    const terms=part.trim().split(/\\s+/).filter(Boolean);
+    return terms.every(term=>{
+      const m=term.match(/^(>=|<=|>|<|=|\\^|~)?v?(\\d+(?:\\.\\d+){0,2})/);
+      if(!m) return true;
+      const op=m[1]||"=", cmp=compareVersion(version,m[2]);
+      if(op===">=") return cmp>=0;
+      if(op==="<=") return cmp<=0;
+      if(op===">") return cmp>0;
+      if(op==="<") return cmp<0;
+      if(op==="^") return cmp>=0 && Number(version.split(".")[0])===Number(m[2].split(".")[0]);
+      if(op==="~") return cmp>=0 && version.split(".")[0]===m[2].split(".")[0] && (m[2].split(".").length<2 || version.split(".")[1]===m[2].split(".")[1]);
+      return cmp===0;
+    });
+  });
+}
 function geodeMod(row: any, versions: any[]) {
   const accepted=versions.filter(v=>v.status==="accepted");
   return {
@@ -135,11 +159,11 @@ function geodeVersion(v:any) {
 async function listMods(url: URL, env: Env) {
   const page=Math.max(1,Number(url.searchParams.get("page")||1)), per=Math.min(100,Math.max(1,Number(url.searchParams.get("per_page")||url.searchParams.get("limit")||20)));
   const q=(url.searchParams.get("query")||"").trim(), tag=url.searchParams.get("tags"), developer=url.searchParams.get("developer");
-  const status=url.searchParams.get("status")==="pending"?"pending":"accepted";
+  const status=url.searchParams.get("status")==="pending"?"pending":"accepted", geode=url.searchParams.get("geode")||"";
   const rows=await env.DB.prepare(`SELECT DISTINCT m.* FROM mods m JOIN versions v ON v.mod_id=m.id WHERE m.hidden=0 AND v.status=? AND (?='' OR m.id LIKE '%'||?||'%' OR m.name LIKE '%'||?||'%' OR m.description LIKE '%'||?||'%') AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(m.tags_json) WHERE value=?)) AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(m.developers_json) WHERE value=?)) ORDER BY m.featured DESC,m.updated_at DESC LIMIT ? OFFSET ?`).bind(status,q,q,q,q,tag,tag,developer,developer,per,(page-1)*per).all();
   const total=await env.DB.prepare("SELECT COUNT(DISTINCT m.id) AS n FROM mods m JOIN versions v ON v.mod_id=m.id WHERE m.hidden=0 AND v.status=? AND (?='' OR m.id LIKE '%'||?||'%' OR m.name LIKE '%'||?||'%' OR m.description LIKE '%'||?||'%')").bind(status,q,q,q,q).first<number>("n") || 0;
   const out=[];
-  for(const row of rows.results){const vs=await env.DB.prepare("SELECT * FROM versions WHERE mod_id=? AND status=? ORDER BY created_at DESC").bind((row as any).id,status).all();out.push(geodeMod(row,vs.results));}
+  for(const row of rows.results){const vs=await env.DB.prepare("SELECT * FROM versions WHERE mod_id=? AND status=? ORDER BY created_at DESC").bind((row as any).id,status).all();const compatible=geode?(vs.results as any[]).filter(v=>geodeSatisfies(geode,String(v.geode||"*"))):vs.results;out.push(geodeMod(row,compatible));}
   return envelope({data:out,count:total});
 }
 async function route(req: Request, env: Env): Promise<Response> {
@@ -189,7 +213,7 @@ async function route(req: Request, env: Env): Promise<Response> {
         const map=JSON.parse(v.gd_json||"{}"), target=map[platform];
         const gdOk=!target || target==="*" || target===gd;
         const req=String(v.geode||"*");
-        const geodeOk=req==="*" || req===geode || req.split(".")[0]===geode.split(".")[0];
+        const geodeOk=geodeSatisfies(geode,req);
         return gdOk && geodeOk;
       });
       if(compatible) updates.push({id:modId,version:compatible.version,download_link:compatible.download_url,replacement:null,dependencies:JSON.parse(compatible.dependencies_json||"[]"),incompatibilities:JSON.parse(compatible.incompatibilities_json||"[]")});
