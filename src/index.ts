@@ -19,7 +19,7 @@ type ModMeta = {
   id: string; name: string; version: string; description?: string; geode?: string;
   gd?: Record<string, string | null>; developers?: Array<string | { username?: string; name?: string }>;
   repository?: string; developer?: string; about?: string; changelog?: string; logo?: Uint8Array; links?: Record<string, string | null>; tags?: string[];
-  early_load?: boolean; api?: boolean; dependencies?: unknown[]; incompatibilities?: unknown[];
+  early_load?: boolean; "early-load"?: boolean; "requires-patching"?: boolean; api?: boolean; dependencies?: unknown[]; incompatibilities?: unknown[];
   [key: string]: unknown;
 };
 const json = (data: unknown, status = 200, headers: HeadersInit = {}) =>
@@ -147,7 +147,7 @@ function geodeMod(row: any, versions: any[]) {
     id:row.id, repository:row.repository || null, featured:!!row.featured,
     developers:JSON.parse(row.developers_json || "[]").map((username:string,i:number)=>({id:i+1,username,display_name:username,is_owner:false})),
     download_count:accepted.reduce((n,v)=>n+Number(v.download_count||0),0),
-    tags:JSON.parse(row.tags_json||"[]"), versions:accepted.map(geodeVersion),
+    tags:JSON.parse(row.tags_json||"[]"), versions:versions.map(geodeVersion),
     about:row.about||row.description||"", changelog:accepted[0]?.changelog||"",
     created_at:row.created_at,updated_at:row.updated_at,
     links:{community:row.community_url||null,homepage:row.homepage||null,source:row.source_url||null}
@@ -273,7 +273,7 @@ async function route(req: Request, env: Env): Promise<Response> {
       await env.DB.prepare("UPDATE mods SET logo_key=? WHERE id=?").bind(logoKey,modId).run();
     }
     const status=publish?"accepted":"pending";
-    await env.DB.prepare("INSERT INTO versions(id,mod_id,version,geode,gd_json,description,changelog,download_url,package_key,sha256,size_bytes,status,scan_status,scan_id,scan_json,early_load,api,dependencies_json,incompatibilities_json,submitter_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(versionId,modId,meta.version,String(meta.geode||"*"),JSON.stringify(meta.gd||{}),String(meta.description||""),String(meta.changelog||""),source,packageKey,hash,buf.byteLength,status,scanStatus,vt.id,JSON.stringify(vt.report),meta.early_load?1:0,meta.api?1:0,JSON.stringify(normalizeRules(meta.dependencies)),JSON.stringify(normalizeRules(meta.incompatibilities)),user.id).run();
+    await env.DB.prepare("INSERT INTO versions(id,mod_id,version,geode,gd_json,description,changelog,download_url,package_key,sha256,size_bytes,status,scan_status,scan_id,scan_json,early_load,api,dependencies_json,incompatibilities_json,submitter_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(versionId,modId,meta.version,String(meta.geode||"*"),JSON.stringify(meta.gd||{}),String(meta.description||""),String(meta.changelog||""),source,packageKey,hash,buf.byteLength,status,scanStatus,vt.id,JSON.stringify(vt.report),(meta.early_load||meta["early-load"])?1:0,meta.api?1:0,JSON.stringify(normalizeRules(meta.dependencies)),JSON.stringify(normalizeRules(meta.incompatibilities)),user.id).run();
     await env.DB.prepare("INSERT INTO submissions(id,mod_id,version_id,submitter_id,source_url,state,scan_status,reason) VALUES(?,?,?,?,?,?,?,?)").bind(submissionId,modId,versionId,user.id,source,status,scanStatus,publish?null:`VirusTotal status: ${scanStatus}`).run();
     await audit(env,user.id,"submit","version",versionId,{mod_id:modId,scan_status:scanStatus,status});
     return json({submission_id:submissionId,mod_id:modId,version:meta.version,status,scan_status:scanStatus,developers:developers(meta),submitter:user.login},202);
