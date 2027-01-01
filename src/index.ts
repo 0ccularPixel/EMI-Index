@@ -142,7 +142,7 @@ function parsePackage(buf: Uint8Array): ModMeta {
   return meta;
 }
 function normalizeRules(raw: unknown) {
-  if(Array.isArray(raw)) return raw;
+  if(Array.isArray(raw)) return raw.map((value:any)=>({mod_id:value.mod_id||value.id,version:String(value.version||"*"),importance:String(value.importance||"required")}));
   if(!raw || typeof raw!=="object") return [];
   return Object.entries(raw as Record<string,unknown>).map(([mod_id,value])=>{
     if(typeof value==="string") return {mod_id,version:value,importance:"required"};
