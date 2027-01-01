@@ -18,7 +18,7 @@ type User = { id: string; login: string; name: string | null; avatar: string | n
 type ModMeta = {
   id: string; name: string; version: string; description?: string; geode?: string;
   gd?: Record<string, string | null>; developers?: Array<string | { username?: string; name?: string }>;
-  repository?: string; links?: Record<string, string | null>; tags?: string[];
+  repository?: string; developer?: string; about?: string; changelog?: string; logo?: Uint8Array; links?: Record<string, string | null>; tags?: string[];
   early_load?: boolean; api?: boolean; dependencies?: unknown[]; incompatibilities?: unknown[];
   [key: string]: unknown;
 };
@@ -72,15 +72,24 @@ async function sha256(buf: ArrayBuffer) {
 }
 function parsePackage(buf: Uint8Array): ModMeta {
   const files=unzipSync(buf);
-  const key=Object.keys(files).find(k=>k==="mod.json" || k.endsWith("/mod.json"));
-  if (!key) throw new Error("The .geode package does not contain mod.json.");
-  const meta=JSON.parse(strFromU8(files[key])) as ModMeta;
-  for (const field of ["id","name","version"]) if (typeof meta[field] !== "string" || !String(meta[field]).trim()) throw new Error(`Required metadata field '${field}' is missing.`);
-  if (!/^[a-zA-Z0-9_.-]+\.[a-zA-Z0-9_.-]+$/.test(meta.id)) throw new Error("The package contains an invalid Geode mod ID.");
+  const total=Object.values(files).reduce((n,file)=>n+file.byteLength,0);
+  if(total>512*1024*1024) throw new Error("The uncompressed package exceeds the 512 MB safety limit.");
+  if(!files["mod.json"]) throw new Error("The .geode package does not contain a root mod.json.");
+  if(files["mod.json"].byteLength>128*1024) throw new Error("mod.json exceeds the 128 KB metadata limit.");
+  const meta=JSON.parse(strFromU8(files["mod.json"])) as ModMeta;
+  for (const field of ["id","name","version","geode"]) if (typeof meta[field] !== "string" || !String(meta[field]).trim()) throw new Error(`Required metadata field '${field}' is missing.`);
+  if(!meta.gd || typeof meta.gd!=="object" || Array.isArray(meta.gd)) throw new Error("Required metadata field 'gd' is missing or invalid.");
+  if (!/^[a-zA-Z0-9_.-]+\\.[a-zA-Z0-9_.-]+$/.test(meta.id)) throw new Error("The package contains an invalid Geode mod ID.");
+  meta.version=meta.version.replace(/^v/,"");
+  if(files["about.md"]) { if(files["about.md"].byteLength>1024*1024) throw new Error("about.md exceeds 1 MB."); meta.about=strFromU8(files["about.md"]); }
+  if(files["changelog.md"]) { if(files["changelog.md"].byteLength>1024*1024) throw new Error("changelog.md exceeds 1 MB."); meta.changelog=strFromU8(files["changelog.md"]); }
+  if(files["logo.png"]) { if(files["logo.png"].byteLength>2*1024*1024) throw new Error("logo.png exceeds 2 MB."); meta.logo=files["logo.png"]; }
   return meta;
 }
 function developers(meta: ModMeta) {
-  return (meta.developers || []).map(d=>typeof d==="string"?d:(d.username || d.name || "")).map(x=>x.trim()).filter(Boolean);
+  const names=(meta.developers || []).map(d=>typeof d==="string"?d:(d.username || d.name || "")).map(x=>x.trim()).filter(Boolean);
+  if(names.length) return [...new Set(names)];
+  return meta.developer?.trim() ? [meta.developer.trim()] : [];
 }
 async function scanVirusTotal(buf: ArrayBuffer, filename: string, env: Env) {
   if (!env.VIRUSTOTAL_API_KEY) return { status:"unavailable", id:null, report:null };
@@ -106,7 +115,7 @@ function geodeMod(row: any, versions: any[]) {
     developers:JSON.parse(row.developers_json || "[]").map((username:string,i:number)=>({id:i+1,username,display_name:username,is_owner:false})),
     download_count:accepted.reduce((n,v)=>n+Number(v.download_count||0),0),
     tags:JSON.parse(row.tags_json||"[]"), versions:accepted.map(geodeVersion),
-    about:row.description||"", changelog:accepted[0]?.changelog||"",
+    about:row.about||row.description||"", changelog:accepted[0]?.changelog||"",
     created_at:row.created_at,updated_at:row.updated_at,
     links:{community:row.community_url||null,homepage:row.homepage||null,source:row.source_url||null}
   };
@@ -192,7 +201,13 @@ async function route(req: Request, env: Env): Promise<Response> {
     return envelope({data:r.results.map(geodeVersion),count:r.results.length});
   }
   const logo=path.match(/^\/v1\/mods\/([^/]+)\/logo$/);
-  if(logo && method==="GET") return fail("No logo has been uploaded for this mod.",404);
+  if(logo && method==="GET") {
+    const row=await env.DB.prepare("SELECT logo_key FROM mods WHERE id=? AND hidden=0").bind(decodeURIComponent(logo[1])).first<any>();
+    if(!row?.logo_key) return new Response(null,{status:404});
+    const object=await env.PACKAGES.get(row.logo_key);
+    if(!object) return new Response(null,{status:404});
+    return new Response(object.body,{headers:{"content-type":"image/png","cache-control":"public, max-age=3600"}});
+  }
 
   const user=await requireUser(req,env);
   if(path==="/api/submissions" && method==="POST") {
@@ -213,14 +228,19 @@ async function route(req: Request, env: Env): Promise<Response> {
     const versionId=id(), submissionId=id();
     const existing=await env.DB.prepare("SELECT id FROM mods WHERE id=?").bind(meta.id).first();
     const modId=meta.id;
-    if(!existing) await env.DB.prepare("INSERT INTO mods(id,name,description,repository,homepage,source_url,community_url,developers_json,tags_json) VALUES(?,?,?,?,?,?,?,?,?)").bind(modId,meta.name,String(meta.description||""),String(meta.repository||""),meta.links?.homepage||null,meta.links?.source||null,meta.links?.community||null,JSON.stringify(developers(meta)),JSON.stringify(meta.tags||[])).run();
+    if(!existing) await env.DB.prepare("INSERT INTO mods(id,name,description,about,repository,homepage,source_url,community_url,developers_json,tags_json) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(modId,meta.name,String(meta.description||""),String(meta.about||""),String(meta.repository||""),meta.links?.homepage||null,meta.links?.source||null,meta.links?.community||null,JSON.stringify(developers(meta)),JSON.stringify(meta.tags||[])).run();
     const duplicate=await env.DB.prepare("SELECT id FROM versions WHERE mod_id=? AND version=?").bind(modId,meta.version).first();
     if(duplicate) return fail("This mod version has already been submitted.",409);
-    if(existing) await env.DB.prepare("UPDATE mods SET name=?,description=?,repository=?,homepage=?,source_url=?,community_url=?,developers_json=?,tags_json=?,updated_at=? WHERE id=?").bind(meta.name,String(meta.description||""),String(meta.repository||""),meta.links?.homepage||null,meta.links?.source||null,meta.links?.community||null,JSON.stringify(developers(meta)),JSON.stringify(meta.tags||[]),now(),modId).run();
+    if(existing) await env.DB.prepare("UPDATE mods SET name=?,description=?,about=?,repository=?,homepage=?,source_url=?,community_url=?,developers_json=?,tags_json=?,updated_at=? WHERE id=?").bind(meta.name,String(meta.description||""),String(meta.about||""),String(meta.repository||""),meta.links?.homepage||null,meta.links?.source||null,meta.links?.community||null,JSON.stringify(developers(meta)),JSON.stringify(meta.tags||[]),now(),modId).run();
     const packageKey=`mods/${slug(modId)}/${slug(meta.version)}-${hash.slice(0,12)}.geode`;
     await env.PACKAGES.put(packageKey,buf,{httpMetadata:{contentType:"application/octet-stream"}});
+    if(meta.logo) {
+      const logoKey=`logos/${slug(modId)}.png`;
+      await env.PACKAGES.put(logoKey,meta.logo,{httpMetadata:{contentType:"image/png"}});
+      await env.DB.prepare("UPDATE mods SET logo_key=? WHERE id=?").bind(logoKey,modId).run();
+    }
     const status=publish?"accepted":"pending";
-    await env.DB.prepare("INSERT INTO versions(id,mod_id,version,geode,gd_json,description,download_url,package_key,sha256,size_bytes,status,scan_status,scan_id,scan_json,early_load,api,dependencies_json,incompatibilities_json,submitter_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(versionId,modId,meta.version,String(meta.geode||"*"),JSON.stringify(meta.gd||{}),String(meta.description||""),source,packageKey,hash,buf.byteLength,status,scanStatus,vt.id,JSON.stringify(vt.report),meta.early_load?1:0,meta.api?1:0,JSON.stringify(meta.dependencies||[]),JSON.stringify(meta.incompatibilities||[]),user.id).run();
+    await env.DB.prepare("INSERT INTO versions(id,mod_id,version,geode,gd_json,description,changelog,download_url,package_key,sha256,size_bytes,status,scan_status,scan_id,scan_json,early_load,api,dependencies_json,incompatibilities_json,submitter_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(versionId,modId,meta.version,String(meta.geode||"*"),JSON.stringify(meta.gd||{}),String(meta.description||""),String(meta.changelog||""),source,packageKey,hash,buf.byteLength,status,scanStatus,vt.id,JSON.stringify(vt.report),meta.early_load?1:0,meta.api?1:0,JSON.stringify(meta.dependencies||[]),JSON.stringify(meta.incompatibilities||[]),user.id).run();
     await env.DB.prepare("INSERT INTO submissions(id,mod_id,version_id,submitter_id,source_url,state,scan_status,reason) VALUES(?,?,?,?,?,?,?,?)").bind(submissionId,modId,versionId,user.id,source,status,scanStatus,publish?null:`VirusTotal status: ${scanStatus}`).run();
     await audit(env,user.id,"submit","version",versionId,{mod_id:modId,scan_status:scanStatus,status});
     return json({submission_id:submissionId,mod_id:modId,version:meta.version,status,scan_status:scanStatus,developers:developers(meta),submitter:user.login},202);
