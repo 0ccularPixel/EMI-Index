@@ -79,12 +79,21 @@ function parsePackage(buf: Uint8Array): ModMeta {
   const meta=JSON.parse(strFromU8(files["mod.json"])) as ModMeta;
   for (const field of ["id","name","version","geode"]) if (typeof meta[field] !== "string" || !String(meta[field]).trim()) throw new Error(`Required metadata field '${field}' is missing.`);
   if(!meta.gd || typeof meta.gd!=="object" || Array.isArray(meta.gd)) throw new Error("Required metadata field 'gd' is missing or invalid.");
-  if (!/^[a-zA-Z0-9_.-]+\\.[a-zA-Z0-9_.-]+$/.test(meta.id)) throw new Error("The package contains an invalid Geode mod ID.");
+  if (!/^[a-zA-Z0-9_.-]+\.[a-zA-Z0-9_.-]+$/.test(meta.id)) throw new Error("The package contains an invalid Geode mod ID.");
   meta.version=meta.version.replace(/^v/,"");
   if(files["about.md"]) { if(files["about.md"].byteLength>1024*1024) throw new Error("about.md exceeds 1 MB."); meta.about=strFromU8(files["about.md"]); }
   if(files["changelog.md"]) { if(files["changelog.md"].byteLength>1024*1024) throw new Error("changelog.md exceeds 1 MB."); meta.changelog=strFromU8(files["changelog.md"]); }
   if(files["logo.png"]) { if(files["logo.png"].byteLength>2*1024*1024) throw new Error("logo.png exceeds 2 MB."); meta.logo=files["logo.png"]; }
   return meta;
+}
+function normalizeRules(raw: unknown) {
+  if(Array.isArray(raw)) return raw;
+  if(!raw || typeof raw!=="object") return [];
+  return Object.entries(raw as Record<string,unknown>).map(([mod_id,value])=>{
+    if(typeof value==="string") return {mod_id,version:value,importance:"required"};
+    const item=(value && typeof value==="object"?value:{}) as Record<string,unknown>;
+    return {mod_id,version:String(item.version||"*"),importance:String(item.importance||((item.required===false)?"recommended":"required"))};
+  });
 }
 function developers(meta: ModMeta) {
   const names=(meta.developers || []).map(d=>typeof d==="string"?d:(d.username || d.name || "")).map(x=>x.trim()).filter(Boolean);
@@ -240,7 +249,7 @@ async function route(req: Request, env: Env): Promise<Response> {
       await env.DB.prepare("UPDATE mods SET logo_key=? WHERE id=?").bind(logoKey,modId).run();
     }
     const status=publish?"accepted":"pending";
-    await env.DB.prepare("INSERT INTO versions(id,mod_id,version,geode,gd_json,description,changelog,download_url,package_key,sha256,size_bytes,status,scan_status,scan_id,scan_json,early_load,api,dependencies_json,incompatibilities_json,submitter_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(versionId,modId,meta.version,String(meta.geode||"*"),JSON.stringify(meta.gd||{}),String(meta.description||""),String(meta.changelog||""),source,packageKey,hash,buf.byteLength,status,scanStatus,vt.id,JSON.stringify(vt.report),meta.early_load?1:0,meta.api?1:0,JSON.stringify(meta.dependencies||[]),JSON.stringify(meta.incompatibilities||[]),user.id).run();
+    await env.DB.prepare("INSERT INTO versions(id,mod_id,version,geode,gd_json,description,changelog,download_url,package_key,sha256,size_bytes,status,scan_status,scan_id,scan_json,early_load,api,dependencies_json,incompatibilities_json,submitter_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(versionId,modId,meta.version,String(meta.geode||"*"),JSON.stringify(meta.gd||{}),String(meta.description||""),String(meta.changelog||""),source,packageKey,hash,buf.byteLength,status,scanStatus,vt.id,JSON.stringify(vt.report),meta.early_load?1:0,meta.api?1:0,JSON.stringify(normalizeRules(meta.dependencies)),JSON.stringify(normalizeRules(meta.incompatibilities)),user.id).run();
     await env.DB.prepare("INSERT INTO submissions(id,mod_id,version_id,submitter_id,source_url,state,scan_status,reason) VALUES(?,?,?,?,?,?,?,?)").bind(submissionId,modId,versionId,user.id,source,status,scanStatus,publish?null:`VirusTotal status: ${scanStatus}`).run();
     await audit(env,user.id,"submit","version",versionId,{mod_id:modId,scan_status:scanStatus,status});
     return json({submission_id:submissionId,mod_id:modId,version:meta.version,status,scan_status:scanStatus,developers:developers(meta),submitter:user.login},202);
