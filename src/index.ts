@@ -240,4 +240,29 @@ async function route(req: Request, env: Env): Promise<Response> {
   }
   return fail("Not found.",404);
 }
-export default { async fetch(req:Request,env:Env):Promise<Response> { try { return cors(req,env,await route(req,env)); } catch(e) { return cors(req,env,fail(e instanceof Error?e.message:"Internal server error",500)); } } };
+async function refreshPendingScans(env: Env) {
+  if (!env.VIRUSTOTAL_API_KEY) return;
+  const rows=await env.DB.prepare("SELECT id,scan_id FROM versions WHERE status='pending' AND scan_status='pending' AND scan_id IS NOT NULL LIMIT 40").all();
+  for (const row of rows.results as any[]) {
+    try {
+      const res=await fetch(`https://www.virustotal.com/api/v3/analyses/${encodeURIComponent(row.scan_id)}`,{headers:{"x-apikey":env.VIRUSTOTAL_API_KEY}});
+      if(!res.ok) continue;
+      const data:any=await res.json(), attrs=data.data?.attributes;
+      if(attrs?.status!=="completed") continue;
+      const stats=attrs.stats||{}, bad=Number(stats.malicious||0)+Number(stats.suspicious||0);
+      const scanStatus=bad>0?"malicious":"clean", versionStatus=bad>0?"pending":"accepted";
+      await env.DB.prepare("UPDATE versions SET scan_status=?,scan_json=?,status=?,updated_at=? WHERE id=?").bind(scanStatus,JSON.stringify(attrs),versionStatus,now(),row.id).run();
+      await env.DB.prepare("UPDATE submissions SET scan_status=?,state=?,reason=?,updated_at=? WHERE version_id=?").bind(scanStatus,versionStatus,bad>0?"VirusTotal reported malicious or suspicious detections.":null,now(),row.id).run();
+      await audit(env,"system","virustotal-complete","version",row.id,{scan_status:scanStatus,status:versionStatus});
+    } catch { /* Keep inconclusive scans pending and retry on the next scheduled run. */ }
+  }
+}
+export default {
+  async fetch(req:Request,env:Env):Promise<Response> {
+    try { return cors(req,env,await route(req,env)); }
+    catch(e) { return cors(req,env,fail(e instanceof Error?e.message:"Internal server error",500)); }
+  },
+  async scheduled(_event:ScheduledController,env:Env,ctx:ExecutionContext) {
+    ctx.waitUntil(refreshPendingScans(env));
+  }
+};
