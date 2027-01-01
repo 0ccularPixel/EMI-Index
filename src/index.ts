@@ -328,6 +328,7 @@ async function route(req: Request, env: Env): Promise<Response> {
     const filename=new URL(source).pathname.split("/").pop()||"mod.geode";
     if(!filename.toLowerCase().endsWith(".geode")) return fail("The release asset must have a .geode filename.");
     let meta:ModMeta; try{meta=parsePackage(new Uint8Array(buf));}catch(e){return fail(String(e),422);}
+    if(meta.id.startsWith("geode.") && !isAdmin(user,env)) return fail("The geode.* namespace is reserved for index administrators.",403);
     const hash=await sha256(buf), vt=await scanVirusTotal(buf,filename,env);
     const required=env.VT_REQUIRED!=="false";
     const scanStatus=vt.status;
