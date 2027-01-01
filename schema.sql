@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS versions (
   scan_json TEXT,
   metadata_json TEXT NOT NULL DEFAULT '{}',
   early_load INTEGER NOT NULL DEFAULT 0,
+  requires_patching INTEGER NOT NULL DEFAULT 0,
   api INTEGER NOT NULL DEFAULT 0,
   dependencies_json TEXT NOT NULL DEFAULT '[]',
   incompatibilities_json TEXT NOT NULL DEFAULT '[]',
