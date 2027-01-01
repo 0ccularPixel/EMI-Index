@@ -298,8 +298,11 @@ async function listMods(url: URL, env: Env) {
     const compatible=(vs.results as any[]).filter(v=>{
       if(geode&&!geodeSatisfies(geode,String(v.geode||"*"))) return false;
       const map=JSON.parse(v.gd_json||"{}");
-      if(gd && platforms.length && !platforms.some(p=>!map[p]||map[p]==="*"||geodeSatisfies(gd,String(map[p])))) return false;
       if(platforms.length && !platforms.some(p=>Object.prototype.hasOwnProperty.call(map,p))) return false;
+      if(gd) {
+        const targets=platforms.length?platforms.map(p=>map[p]).filter(Boolean):Object.values(map);
+        if(!targets.length || !targets.some((target:any)=>target==="*"||geodeSatisfies(gd,String(target)))) return false;
+      }
       return true;
     });
     if((geode||gd||platforms.length) && !compatible.length) continue;
