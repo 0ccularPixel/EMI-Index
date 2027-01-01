@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS versions (
   scan_status TEXT NOT NULL DEFAULT 'pending' CHECK(scan_status IN ('pending','clean','malicious','unavailable','error')),
   scan_id TEXT,
   scan_json TEXT,
+  metadata_json TEXT NOT NULL DEFAULT '{}',
   early_load INTEGER NOT NULL DEFAULT 0,
   api INTEGER NOT NULL DEFAULT 0,
   dependencies_json TEXT NOT NULL DEFAULT '[]',
