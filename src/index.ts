@@ -253,11 +253,13 @@ function developerId(name:string) {
 function geodeMod(row: any, versions: any[]) {
   const accepted=versions.filter(v=>v.status==="accepted");
   return {
-    id:row.id, repository:row.repository || null, featured:!!row.featured,
+    id:row.id, name:row.name, description:row.description||"", repository:row.repository || null,
+    logo_url:row.logo_key ? "/v1/mods/"+encodeURIComponent(row.id)+"/logo" : null,
+    featured:!!row.featured,
     developers:JSON.parse(row.developers_json || "[]").map((username:string)=>({id:developerId(username),username,display_name:username,is_owner:false})),
     download_count:accepted.reduce((n,v)=>n+Number(v.download_count||0),0),
     tags:JSON.parse(row.tags_json||"[]"), versions:versions.map(v=>geodeVersion(v,row.name)),
-    about:row.about||row.description||"", changelog:accepted[0]?.changelog||"",
+    about:row.about||"", changelog:accepted[0]?.changelog||"",
     created_at:row.created_at,updated_at:row.updated_at,
     links:{community:row.community_url||null,homepage:row.homepage||null,source:row.source_url||null}
   };
