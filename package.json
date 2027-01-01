@@ -1,0 +1,21 @@
+{
+  "name": "emi-index-api",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:local": "wrangler d1 execute emi-index --local --file=./schema.sql",
+    "db:remote": "wrangler d1 execute emi-index --remote --file=./schema.sql",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "fflate": "^0.8.2"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20261230.0",
+    "typescript": "^5.9.3",
+    "wrangler": "^4.54.0"
+  }
+}
