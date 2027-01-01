@@ -97,7 +97,7 @@ async function fetchReleaseAsset(source:string,maxBytes:number) {
   }
   const result=new Uint8Array(total);let offset=0;
   for(const chunk of chunks){result.set(chunk,offset);offset+=chunk.byteLength;}
-  return result.buffer;
+  return result.buffer as ArrayBuffer;
 }
 async function sha256(buf: ArrayBuffer) {
   const h=await crypto.subtle.digest("SHA-256",buf);
