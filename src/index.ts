@@ -1,0 +1,241 @@
+import { unzipSync, strFromU8 } from "fflate";
+
+interface Env {
+  DB: D1Database;
+  PACKAGES: R2Bucket;
+  APP_ORIGIN: string;
+  GITHUB_REDIRECT_URI: string;
+  SESSION_TTL_SECONDS: string;
+  MAX_PACKAGE_BYTES: string;
+  VT_REQUIRED: string;
+  GITHUB_CLIENT_ID: string;
+  GITHUB_CLIENT_SECRET: string;
+  SESSION_SECRET: string;
+  VIRUSTOTAL_API_KEY: string;
+  ADMIN_GITHUB_IDS: string;
+}
+type User = { id: string; login: string; name: string | null; avatar: string | null; admin: boolean };
+type ModMeta = {
+  id: string; name: string; version: string; description?: string; geode?: string;
+  gd?: Record<string, string | null>; developers?: Array<string | { username?: string; name?: string }>;
+  repository?: string; links?: Record<string, string | null>; tags?: string[];
+  early_load?: boolean; api?: boolean; dependencies?: unknown[]; incompatibilities?: unknown[];
+  [key: string]: unknown;
+};
+const json = (data: unknown, status = 200, headers: HeadersInit = {}) =>
+  new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...headers } });
+const envelope = (payload: unknown, status = 200) => json({ error: "", payload }, status);
+const fail = (message: string, status = 400) => json({ error: message, payload: null }, status);
+const id = () => crypto.randomUUID();
+const now = () => new Date().toISOString();
+const enc = new TextEncoder();
+const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+const fromB64url = (s: string) => Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/")), c => c.charCodeAt(0));
+async function sign(value: string, secret: string) {
+  const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name:"HMAC", hash:"SHA-256" }, false, ["sign"]);
+  return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(value))));
+}
+async function sessionCookie(user: User, env: Env) {
+  const exp = Math.floor(Date.now()/1000) + Number(env.SESSION_TTL_SECONDS || 604800);
+  const payload = b64url(enc.encode(JSON.stringify({ ...user, exp })));
+  return `emi_session=${payload}.${await sign(payload, env.SESSION_SECRET)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${env.SESSION_TTL_SECONDS || 604800}`;
+}
+async function getUser(req: Request, env: Env): Promise<User | null> {
+  const raw = req.headers.get("cookie") || "";
+  const token = raw.split(";").map(x=>x.trim()).find(x=>x.startsWith("emi_session="))?.slice(12);
+  if (!token || !env.SESSION_SECRET) return null;
+  const [payload, signature] = token.split(".");
+  if (!payload || !signature || await sign(payload, env.SESSION_SECRET) !== signature) return null;
+  try { const u = JSON.parse(new TextDecoder().decode(fromB64url(payload))); if (u.exp < Date.now()/1000) return null; return u as User; } catch { return null; }
+}
+const isAdmin = (u: User, env: Env) => (env.ADMIN_GITHUB_IDS || "").split(",").map(x=>x.trim()).filter(Boolean).includes(u.id);
+async function requireUser(req: Request, env: Env) { const u=await getUser(req,env); return u ? u : null; }
+async function audit(env: Env, actor: string, action: string, targetType: string, targetId: string, details: unknown = {}) {
+  await env.DB.prepare("INSERT INTO audit_log(id,actor_id,action,target_type,target_id,details_json) VALUES(?,?,?,?,?,?)").bind(id(),actor,action,targetType,targetId,JSON.stringify(details)).run();
+}
+function cors(req: Request, env: Env, response: Response) {
+  const origin=req.headers.get("origin");
+  const h=new Headers(response.headers);
+  if (origin === env.APP_ORIGIN) { h.set("access-control-allow-origin",origin); h.set("access-control-allow-credentials","true"); h.set("vary","Origin"); }
+  h.set("access-control-allow-methods","GET,POST,PATCH,DELETE,OPTIONS");
+  h.set("access-control-allow-headers","content-type");
+  return new Response(response.body,{status:response.status,headers:h});
+}
+function slug(s: string) { return s.toLowerCase().replace(/[^a-z0-9._-]+/g,"-").replace(/^-+|-+$/g,"").slice(0,100); }
+function safeReleaseUrl(value: string) {
+  try { const u=new URL(value); return u.protocol==="https:" && (u.hostname==="github.com" || u.hostname==="objects.githubusercontent.com" || u.hostname.endsWith(".githubusercontent.com")) && u.pathname.includes("/releases/"); } catch { return false; }
+}
+async function sha256(buf: ArrayBuffer) {
+  const h=await crypto.subtle.digest("SHA-256",buf);
+  return [...new Uint8Array(h)].map(x=>x.toString(16).padStart(2,"0")).join("");
+}
+function parsePackage(buf: Uint8Array): ModMeta {
+  const files=unzipSync(buf);
+  const key=Object.keys(files).find(k=>k==="mod.json" || k.endsWith("/mod.json"));
+  if (!key) throw new Error("The .geode package does not contain mod.json.");
+  const meta=JSON.parse(strFromU8(files[key])) as ModMeta;
+  for (const field of ["id","name","version"]) if (typeof meta[field] !== "string" || !String(meta[field]).trim()) throw new Error(`Required metadata field '${field}' is missing.`);
+  if (!/^[a-zA-Z0-9_.-]+\.[a-zA-Z0-9_.-]+$/.test(meta.id)) throw new Error("The package contains an invalid Geode mod ID.");
+  return meta;
+}
+function developers(meta: ModMeta) {
+  return (meta.developers || []).map(d=>typeof d==="string"?d:(d.username || d.name || "")).map(x=>x.trim()).filter(Boolean);
+}
+async function scanVirusTotal(buf: ArrayBuffer, filename: string, env: Env) {
+  if (!env.VIRUSTOTAL_API_KEY) return { status:"unavailable", id:null, report:null };
+  try {
+    const form=new FormData();
+    form.append("file",new Blob([buf]),filename);
+    const upload=await fetch("https://www.virustotal.com/api/v3/files",{method:"POST",headers:{"x-apikey":env.VIRUSTOTAL_API_KEY},body:form});
+    if (!upload.ok) return {status:"error",id:null,report:{http:upload.status}};
+    const data:any=await upload.json(); const scanId=data.data?.id;
+    if (!scanId) return {status:"error",id:null,report:data};
+    const check=await fetch(`https://www.virustotal.com/api/v3/analyses/${encodeURIComponent(scanId)}`,{headers:{"x-apikey":env.VIRUSTOTAL_API_KEY}});
+    if (!check.ok) return {status:"pending",id:scanId,report:{http:check.status}};
+    const result:any=await check.json(); const stats=result.data?.attributes?.stats || {};
+    const malicious=Number(stats.malicious||0)+Number(stats.suspicious||0);
+    const completed=Number(stats.harmless||0)+Number(stats.undetected||0)+malicious;
+    return {status:malicious>0?"malicious":(completed>0 && result.data?.attributes?.status==="completed"?"clean":"pending"),id:scanId,report:result.data?.attributes||result};
+  } catch(e) { return {status:"error",id:null,report:{message:String(e)}}; }
+}
+function geodeMod(row: any, versions: any[]) {
+  const accepted=versions.filter(v=>v.status==="accepted");
+  return {
+    id:row.id, repository:row.repository || null, featured:!!row.featured,
+    developers:JSON.parse(row.developers_json || "[]").map((username:string,i:number)=>({id:i+1,username,display_name:username,is_owner:false})),
+    download_count:accepted.reduce((n,v)=>n+Number(v.download_count||0),0),
+    tags:JSON.parse(row.tags_json||"[]"), versions:accepted.map(geodeVersion),
+    about:row.description||"", changelog:accepted[0]?.changelog||"",
+    created_at:row.created_at,updated_at:row.updated_at,
+    links:{community:row.community_url||null,homepage:row.homepage||null,source:row.source_url||null}
+  };
+}
+function geodeVersion(v:any) {
+  return {name:v.version,download_count:Number(v.download_count||0),description:v.description||"",early_load:!!v.early_load,api:!!v.api,geode:v.geode||"*",version:v.version,download_link:v.download_url,hash:v.sha256,gd:JSON.parse(v.gd_json||"{}"),mod_id:v.mod_id,dependencies:JSON.parse(v.dependencies_json||"[]"),incompatibilities:JSON.parse(v.incompatibilities_json||"[]"),status:v.status,direct_download_link:v.download_url,info:v.scan_status,created_at:v.created_at,updated_at:v.updated_at};
+}
+async function listMods(url: URL, env: Env) {
+  const page=Math.max(1,Number(url.searchParams.get("page")||1)), per=Math.min(100,Math.max(1,Number(url.searchParams.get("per_page")||url.searchParams.get("limit")||20)));
+  const q=(url.searchParams.get("query")||"").trim(), tag=url.searchParams.get("tags"), developer=url.searchParams.get("developer");
+  const status=url.searchParams.get("status")==="pending"?"pending":"accepted";
+  const rows=await env.DB.prepare(`SELECT DISTINCT m.* FROM mods m JOIN versions v ON v.mod_id=m.id WHERE m.hidden=0 AND v.status=? AND (?='' OR m.id LIKE '%'||?||'%' OR m.name LIKE '%'||?||'%' OR m.description LIKE '%'||?||'%') AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(m.tags_json) WHERE value=?)) AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(m.developers_json) WHERE value=?)) ORDER BY m.featured DESC,m.updated_at DESC LIMIT ? OFFSET ?`).bind(status,q,q,q,q,q,tag,tag,developer,developer,per,(page-1)*per).all();
+  const total=await env.DB.prepare("SELECT COUNT(DISTINCT m.id) AS n FROM mods m JOIN versions v ON v.mod_id=m.id WHERE m.hidden=0 AND v.status=? AND (?='' OR m.id LIKE '%'||?||'%' OR m.name LIKE '%'||?||'%' OR m.description LIKE '%'||?||'%')").bind(status,q,q,q,q,q).first<number>("n") || 0;
+  const out=[];
+  for(const row of rows.results){const vs=await env.DB.prepare("SELECT * FROM versions WHERE mod_id=? AND status=? ORDER BY created_at DESC").bind((row as any).id,status).all();out.push(geodeMod(row,vs.results));}
+  return envelope({data:out,count:total});
+}
+async function route(req: Request, env: Env): Promise<Response> {
+  const url=new URL(req.url), path=url.pathname, method=req.method;
+  if(method==="OPTIONS") return new Response(null,{status:204});
+  if(path==="/health") return json({ok:true,service:"emi-index-api",time:now()});
+  if(path==="/auth/github" && method==="GET") {
+    const state=b64url(crypto.getRandomValues(new Uint8Array(24)));
+    const target=new URL("https://github.com/login/oauth/authorize");
+    target.searchParams.set("client_id",env.GITHUB_CLIENT_ID);target.searchParams.set("redirect_uri",env.GITHUB_REDIRECT_URI);target.searchParams.set("scope","read:user");target.searchParams.set("state",state);
+    return new Response(null,{status:302,headers:{location:target.toString(),"set-cookie":`emi_oauth_state=${state}; HttpOnly; Secure; SameSite=Lax; Path=/auth/github/callback; Max-Age=600`}});
+  }
+  if(path==="/auth/github/callback" && method==="GET") {
+    const code=url.searchParams.get("code"), state=url.searchParams.get("state");
+    const cookie=(req.headers.get("cookie")||"").split(";").map(x=>x.trim()).find(x=>x.startsWith("emi_oauth_state="))?.slice(16);
+    if(!code || !state || !cookie || state!==cookie) return fail("GitHub OAuth state validation failed.",401);
+    const tokenRes=await fetch("https://github.com/login/oauth/access_token",{method:"POST",headers:{accept:"application/json","content-type":"application/json"},body:JSON.stringify({client_id:env.GITHUB_CLIENT_ID,client_secret:env.GITHUB_CLIENT_SECRET,code,redirect_uri:env.GITHUB_REDIRECT_URI})});
+    const token:any=await tokenRes.json(); if(!token.access_token) return fail("GitHub sign-in failed.",401);
+    const profileRes=await fetch("https://api.github.com/user",{headers:{authorization:`Bearer ${token.access_token}`,accept:"application/vnd.github+json","user-agent":"EMI-Index"}});
+    if(!profileRes.ok) return fail("Unable to retrieve GitHub account.",401);
+    const p:any=await profileRes.json(); const u:User={id:String(p.id),login:p.login,name:p.name||null,avatar:p.avatar_url||null,admin:(env.ADMIN_GITHUB_IDS||"").split(",").map(x=>x.trim()).includes(String(p.id))};
+    await env.DB.prepare("INSERT INTO users(github_id,login,display_name,avatar_url,last_seen_at) VALUES(?,?,?,?,?) ON CONFLICT(github_id) DO UPDATE SET login=excluded.login,display_name=excluded.display_name,avatar_url=excluded.avatar_url,last_seen_at=excluded.last_seen_at").bind(u.id,u.login,u.name,u.avatar,now()).run();
+    return new Response(null,{status:302,headers:{location:env.APP_ORIGIN+"/", "set-cookie":await sessionCookie(u,env)+"; SameSite=Lax; Path=/, emi_oauth_state=; Max-Age=0; Path=/auth/github/callback"}});
+  }
+  if(path==="/auth/me" && method==="GET") {const u=await getUser(req,env);return json({user:u?{...u,admin:isAdmin(u,env)}:null});}
+  if(path==="/auth/logout" && method==="POST") return json({ok:true},{ } as any,{"set-cookie":"emi_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0"});
+  if(path==="/v1/mods" && method==="GET") return listMods(url,env);
+  if(path==="/v1/stats" && method==="GET") {
+    const mods=await env.DB.prepare("SELECT COUNT(DISTINCT m.id) n FROM mods m JOIN versions v ON v.mod_id=m.id WHERE m.hidden=0 AND v.status='accepted'").first<number>("n")||0;
+    return envelope({mods,downloads:0,developers:0});
+  }
+  if(path==="/v1/detailed-tags" && method==="GET") {
+    const r=await env.DB.prepare("SELECT DISTINCT j.value AS name FROM mods, json_each(mods.tags_json) j WHERE hidden=0 ORDER BY name").all();
+    return envelope(r.results.map((x:any)=>({name:x.name,description:"",color:"#777777",mod_count:0})));
+  }
+  if(path==="/v1/developers" && method==="GET") return envelope({data:[],count:0});
+  if(path==="/v1/mods/updates" && method==="GET") return envelope({data:[],count:0});
+  const one=path.match(/^\/v1\/mods\/([^/]+)$/);
+  if(one && method==="GET") {
+    const row=await env.DB.prepare("SELECT * FROM mods WHERE id=? AND hidden=0").bind(decodeURIComponent(one[1])).first();
+    if(!row) return fail("Mod not found.",404);
+    const vs=await env.DB.prepare("SELECT * FROM versions WHERE mod_id=? AND status='accepted' ORDER BY created_at DESC").bind((row as any).id).all();
+    return envelope(geodeMod(row,vs.results));
+  }
+  const versions=path.match(/^\/v1\/mods\/([^/]+)\/versions$/);
+  if(versions && method==="GET") {
+    const r=await env.DB.prepare("SELECT * FROM versions WHERE mod_id=? AND status='accepted' ORDER BY created_at DESC").bind(decodeURIComponent(versions[1])).all();
+    return envelope({data:r.results.map(geodeVersion),count:r.results.length});
+  }
+  const logo=path.match(/^\/v1\/mods\/([^/]+)\/logo$/);
+  if(logo && method==="GET") return fail("No logo has been uploaded for this mod.",404);
+
+  const user=await requireUser(req,env);
+  if(path==="/api/submissions" && method==="POST") {
+    if(!user) return fail("Sign in with GitHub to submit a mod.",401);
+    const body:any=await req.json(); const source=String(body.download_url||"").trim();
+    if(!safeReleaseUrl(source)) return fail("Use a direct HTTPS GitHub Release asset URL for a .geode file.");
+    const response=await fetch(source,{redirect:"follow",headers:{"user-agent":"EMI-Index"}});
+    if(!response.ok) return fail(`Release download failed (HTTP ${response.status}).`,422);
+    const buf=await response.arrayBuffer(), max=Number(env.MAX_PACKAGE_BYTES||52428800);
+    if(buf.byteLength===0 || buf.byteLength>max) return fail("Package is empty or exceeds the configured size limit.",413);
+    const filename=new URL(source).pathname.split("/").pop()||"mod.geode";
+    if(!filename.toLowerCase().endsWith(".geode")) return fail("The release asset must have a .geode filename.");
+    let meta:ModMeta; try{meta=parsePackage(new Uint8Array(buf));}catch(e){return fail(String(e),422);}
+    const hash=await sha256(buf), vt=await scanVirusTotal(buf,filename,env);
+    const required=env.VT_REQUIRED!=="false";
+    const scanStatus=vt.status;
+    const publish=scanStatus==="clean" || (!required && scanStatus==="unavailable");
+    const versionId=id(), submissionId=id();
+    const existing=await env.DB.prepare("SELECT id FROM mods WHERE id=?").bind(meta.id).first();
+    const modId=meta.id;
+    if(!existing) await env.DB.prepare("INSERT INTO mods(id,name,description,repository,homepage,source_url,community_url,developers_json,tags_json) VALUES(?,?,?,?,?,?,?,?,?)").bind(modId,meta.name,String(meta.description||""),String(meta.repository||""),meta.links?.homepage||null,meta.links?.source||null,meta.links?.community||null,JSON.stringify(developers(meta)),JSON.stringify(meta.tags||[])).run();
+    const packageKey=`mods/${slug(modId)}/${slug(meta.version)}-${hash.slice(0,12)}.geode`;
+    await env.PACKAGES.put(packageKey,buf,{httpMetadata:{contentType:"application/octet-stream"}});
+    const status=publish?"accepted":"pending";
+    await env.DB.prepare("INSERT INTO versions(id,mod_id,version,geode,gd_json,description,download_url,package_key,sha256,size_bytes,status,scan_status,scan_id,scan_json,early_load,api,dependencies_json,incompatibilities_json,submitter_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(versionId,modId,meta.version,String(meta.geode||"*"),JSON.stringify(meta.gd||{}),String(meta.description||""),source,packageKey,hash,buf.byteLength,status,scanStatus,vt.id,JSON.stringify(vt.report),meta.early_load?1:0,meta.api?1:0,JSON.stringify(meta.dependencies||[]),JSON.stringify(meta.incompatibilities||[]),user.id).run();
+    await env.DB.prepare("INSERT INTO submissions(id,mod_id,version_id,submitter_id,source_url,state,scan_status,reason) VALUES(?,?,?,?,?,?,?,?)").bind(submissionId,modId,versionId,user.id,source,status,scanStatus,publish?null:`VirusTotal status: ${scanStatus}`).run();
+    await audit(env,user.id,"submit","version",versionId,{mod_id:modId,scan_status:scanStatus,status});
+    return json({submission_id:submissionId,mod_id:modId,version:meta.version,status,scan_status:scanStatus,developers:developers(meta),submitter:user.login},202);
+  }
+  if(path==="/api/my/submissions" && method==="GET") {
+    if(!user) return fail("Authentication required.",401);
+    const r=await env.DB.prepare("SELECT s.*,m.name,v.version,v.scan_json FROM submissions s JOIN mods m ON m.id=s.mod_id JOIN versions v ON v.id=s.version_id WHERE s.submitter_id=? ORDER BY s.created_at DESC").bind(user.id).all();
+    return json({data:r.results});
+  }
+  if(path==="/api/mods" && method==="GET") {
+    if(!user) return fail("Authentication required.",401);
+    const r=await env.DB.prepare("SELECT m.*,v.id version_id,v.version,v.status,v.scan_status,v.submitter_id FROM mods m JOIN versions v ON v.mod_id=m.id WHERE v.submitter_id=? ORDER BY m.updated_at DESC").bind(user.id).all();
+    return json({data:r.results});
+  }
+  if(path.startsWith("/api/admin/")) {
+    if(!user || !isAdmin(user,env)) return fail("Admin access required.",403);
+    if(path==="/api/admin/submissions" && method==="GET") {
+      const r=await env.DB.prepare("SELECT s.*,m.name,v.version,v.scan_status,v.scan_json,v.sha256,u.login submitter FROM submissions s JOIN mods m ON m.id=s.mod_id JOIN versions v ON v.id=s.version_id JOIN users u ON u.github_id=s.submitter_id ORDER BY s.created_at DESC LIMIT 200").all();
+      return json({data:r.results});
+    }
+    const review=path.match(/^\/api\/admin\/versions\/([^/]+)$/);
+    if(review && method==="PATCH") {
+      const body:any=await req.json(), status=String(body.status||"");
+      if(!["accepted","rejected","unlisted","pending"].includes(status)) return fail("Invalid status.");
+      await env.DB.prepare("UPDATE versions SET status=?,updated_at=? WHERE id=?").bind(status,now(),review[1]).run();
+      await env.DB.prepare("UPDATE submissions SET state=?,reason=?,updated_at=? WHERE version_id=?").bind(status,body.reason||null,now(),review[1]).run();
+      await audit(env,user.id,"set-version-status","version",review[1],{status,reason:body.reason||null});
+      return json({ok:true,status});
+    }
+    const edit=path.match(/^\/api\/admin\/mods\/([^/]+)$/);
+    if(edit && method==="PATCH") {
+      const b:any=await req.json();
+      await env.DB.prepare("UPDATE mods SET name=COALESCE(?,name),description=COALESCE(?,description),featured=COALESCE(?,featured),hidden=COALESCE(?,hidden),developers_json=COALESCE(?,developers_json),tags_json=COALESCE(?,tags_json),updated_at=? WHERE id=?").bind(b.name??null,b.description??null,b.featured===undefined?null:(b.featured?1:0),b.hidden===undefined?null:(b.hidden?1:0),b.developers?JSON.stringify(b.developers):null,b.tags?JSON.stringify(b.tags):null,now(),decodeURIComponent(edit[1])).run();
+      await audit(env,user.id,"edit-mod","mod",edit[1],b);return json({ok:true});
+    }
+    const del=path.match(/^\/api\/admin\/mods\/([^/]+)$/);
+    if(del && method==="DELETE") {await env.DB.prepare("UPDATE mods SET hidden=1,updated_at=? WHERE id=?").bind(now(),decodeURIComponent(del[1])).run();await audit(env,user.id,"hide-mod","mod",del[1]);return json({ok:true});}
+    if(path==="/api/admin/audit" && method==="GET") {const r=await env.DB.prepare("SELECT * FROM audit_log ORDER BY created_at DESC LIMIT 500").all();return json({data:r.results});}
+  }
+  return fail("Not found.",404);
+}
+export default { async fetch(req:Request,env:Env):Promise<Response> { try { return cors(req,env,await route(req,env)); } catch(e) { return cors(req,env,fail(e instanceof Error?e.message:"Internal server error",500)); } } };
