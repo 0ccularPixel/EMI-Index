@@ -13,6 +13,8 @@ CREATE TABLE IF NOT EXISTS mods (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
+  about TEXT NOT NULL DEFAULT '',
+  logo_key TEXT,
   repository TEXT,
   homepage TEXT,
   source_url TEXT,
