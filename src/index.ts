@@ -268,18 +268,46 @@ function geodeVersion(v:any,modName:string) {
   return {name:modName,download_count:Number(v.download_count||0),description:v.description||"",early_load:!!v.early_load,requires_patching:!!v.requires_patching,api:!!v.api,geode:v.geode||"*",version:v.version,download_link:v.download_url,hash:v.sha256,gd:JSON.parse(v.gd_json||"{}"),mod_id:v.mod_id,dependencies:JSON.parse(v.dependencies_json||"[]"),incompatibilities:JSON.parse(v.incompatibilities_json||"[]"),status:v.status,direct_download_link:v.download_url,info:v.scan_status,created_at:v.created_at,updated_at:v.updated_at};
 }
 async function listMods(url: URL, env: Env) {
-  const page=Math.max(1,Number(url.searchParams.get("page")||1)), per=Math.min(100,Math.max(1,Number(url.searchParams.get("per_page")||url.searchParams.get("limit")||20)));
-  const q=(url.searchParams.get("query")||"").trim(), tag=url.searchParams.get("tags"), developer=url.searchParams.get("developer");
-  const status=url.searchParams.get("status")==="pending"?"pending":"accepted", geode=url.searchParams.get("geode")||"", gd=url.searchParams.get("gd")||"", platforms=(url.searchParams.get("platforms")||"").split(",").filter(Boolean);
-  const rows=await env.DB.prepare(`SELECT DISTINCT m.* FROM mods m JOIN versions v ON v.mod_id=m.id WHERE m.hidden=0 AND v.status=? AND (?='' OR m.id LIKE '%'||?||'%' OR m.name LIKE '%'||?||'%' OR m.description LIKE '%'||?||'%') AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(m.tags_json) WHERE instr(','||?||',', ','||value||',')>0)) AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(m.developers_json) WHERE value=?)) ORDER BY m.featured DESC,m.updated_at DESC LIMIT ? OFFSET ?`).bind(status,q,q,q,q,tag,tag,developer,developer,per,(page-1)*per).all();
-  const total=await env.DB.prepare("SELECT COUNT(DISTINCT m.id) AS n FROM mods m JOIN versions v ON v.mod_id=m.id WHERE m.hidden=0 AND v.status=? AND (?='' OR m.id LIKE '%'||?||'%' OR m.name LIKE '%'||?||'%' OR m.description LIKE '%'||?||'%') AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(m.tags_json) WHERE instr(','||?||',', ','||value||',')>0)) AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(m.developers_json) WHERE value=?))").bind(status,q,q,q,q,tag,tag,developer,developer).first<number>("n") || 0;
-  const out=[];
-  for(const row of rows.results){const vs=await env.DB.prepare("SELECT * FROM versions WHERE mod_id=? AND status=? ORDER BY created_at DESC").bind((row as any).id,status).all();const compatible=(vs.results as any[]).filter(v=>{
+  const page=Math.max(1,Number(url.searchParams.get("page")||1));
+  const per=Math.min(100,Math.max(1,Number(url.searchParams.get("per_page")||url.searchParams.get("limit")||20)));
+  const q=(url.searchParams.get("query")||"").trim();
+  const tags=(url.searchParams.get("tags")||url.searchParams.get("tag")||"").split(",").map(x=>x.trim()).filter(Boolean);
+  const developer=url.searchParams.get("developer")||"";
+  const geode=url.searchParams.get("geode")||"";
+  const gd=url.searchParams.get("gd")||"";
+  const platforms=(url.searchParams.get("platforms")||url.searchParams.get("platform")||"").split(",").map(x=>x.trim()).filter(Boolean);
+  const sort=url.searchParams.get("sort")||"recently_updated";
+  const order:Record<string,string>={
+    downloads:"(SELECT COALESCE(SUM(v2.download_count),0) FROM versions v2 WHERE v2.mod_id=m.id AND v2.status='accepted') DESC,m.name COLLATE NOCASE ASC",
+    recently_updated:"m.updated_at DESC",
+    recently_published:"m.created_at DESC",
+    name:"m.name COLLATE NOCASE ASC",
+    name_reverse:"m.name COLLATE NOCASE DESC",
+    oldest:"m.created_at ASC"
+  };
+  const where=`m.hidden=0
+    AND EXISTS(SELECT 1 FROM versions v WHERE v.mod_id=m.id AND v.status='accepted')
+    AND (?='' OR m.id LIKE '%'||?||'%' OR m.name LIKE '%'||?||'%' OR m.description LIKE '%'||?||'%' OR EXISTS(SELECT 1 FROM json_each(m.developers_json) d WHERE d.value LIKE '%'||?||'%'))
+    AND (?=0 OR EXISTS(SELECT 1 FROM json_each(m.tags_json) t WHERE t.value IN (SELECT value FROM json_each(?))))
+    AND (?='' OR EXISTS(SELECT 1 FROM json_each(m.developers_json) d WHERE d.value=?))`;
+  const bindings:any[]=[q,q,q,q,q,tags.length,JSON.stringify(tags),developer,developer];
+  const rows=await env.DB.prepare(`SELECT m.* FROM mods m WHERE ${where} ORDER BY ${order[sort]||order.recently_updated}`).bind(...bindings).all();
+  const collected:any[]=[];
+  for(const row of rows.results as any[]) {
+    const vs=await env.DB.prepare("SELECT * FROM versions WHERE mod_id=? AND status='accepted' ORDER BY created_at DESC").bind(row.id).all();
+    const compatible=(vs.results as any[]).filter(v=>{
       if(geode&&!geodeSatisfies(geode,String(v.geode||"*"))) return false;
-      if(gd&&platforms.length) { const map=JSON.parse(v.gd_json||"{}"); if(!platforms.some(p=>!map[p]||map[p]==="*"||geodeSatisfies(gd,String(map[p])))) return false; }
+      const map=JSON.parse(v.gd_json||"{}");
+      if(gd && platforms.length && !platforms.some(p=>!map[p]||map[p]==="*"||geodeSatisfies(gd,String(map[p])))) return false;
+      if(platforms.length && !platforms.some(p=>Object.prototype.hasOwnProperty.call(map,p))) return false;
       return true;
-    });out.push(geodeMod(row,compatible));}
-  return envelope({data:out,count:total});
+    });
+    if((geode||gd||platforms.length) && !compatible.length) continue;
+    collected.push(geodeMod(row,compatible.length?compatible:vs.results));
+  }
+  const total=collected.length;
+  const data=collected.slice((page-1)*per,page*per);
+  return envelope({data,count:total,page,per_page:per,total_pages:Math.ceil(total/per),sort,filters:{query:q,tags,developer,geode,gd,platforms}});
 }
 async function route(req: Request, env: Env): Promise<Response> {
   const url=new URL(req.url), path=url.pathname, method=req.method;
