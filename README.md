@@ -1,6 +1,6 @@
 # EMI Index API
 
-Cloudflare Worker backend for Even More Indexes. It is designed to serve the EMI website and the Geode mod using a Geode-compatible `/v1` API.
+Cloudflare Worker backend for Even More Indexes. The Worker is named `api` so its workers.dev URL can be `https://api.evenmoreindexes.workers.dev` when the Cloudflare account workers.dev subdomain is `evenmoreindexes`. It serves the contributor portal, public mod listing and Geode mod through a Geode-compatible `/v1` API.
 
 ## Services
 
@@ -10,7 +10,7 @@ Cloudflare Worker backend for Even More Indexes. It is designed to serve the EMI
 - GitHub OAuth: sign-in for all submitters. No repository-ownership check is performed.
 - VirusTotal: package scanning. Pending, unavailable and inconclusive scans are never treated as clean when `VT_REQUIRED=true`.
 
-The package's own `mod.json` determines the mod ID, name, version, description and developer credits. The GitHub account that submits the package is stored separately as the submitter.
+The package's own `mod.json` determines the mod ID, name, version, description, Geode compatibility and developer credits (including the legacy singular `developer` field). `about.md`, `changelog.md` and `logo.png` are also extracted from the package. The GitHub account that submits the package is stored separately as the submitter. No repository ownership check is performed.
 
 ## Required Cloudflare setup
 
@@ -27,7 +27,7 @@ The package's own `mod.json` determines the mod ID, name, version, description a
    - `ADMIN_GITHUB_IDS` (comma-separated numeric GitHub account IDs for the index owner/admin)
 7. Set `APP_ORIGIN` to the Pages website origin and deploy with `npm run deploy`.
 
-The Worker cannot be deployed until the Cloudflare account-specific D1 ID, OAuth credentials and API secrets are configured. Keep all secrets in Worker secrets; never put them in frontend JavaScript.
+The Worker cannot be deployed until the Cloudflare account-specific D1 ID, OAuth credentials and API secrets are configured. Keep all secrets in Worker secrets; never put them in frontend JavaScript. The website frontend is in `0ccularPixel/emi-website`: `/` is the GitHub contributor portal and `/mods` plus `/index` show the public mod listing. The portal reads the signed session token from the OAuth redirect fragment and sends it as a Bearer token.
 
 ## Routes
 
@@ -61,4 +61,4 @@ The Worker cannot be deployed until the Cloudflare account-specific D1 ID, OAuth
 
 Submissions are downloaded from GitHub Release asset URLs, size-limited, parsed as ZIP archives, checked for required metadata, SHA-256 hashed and uploaded to R2. VirusTotal analysis is recorded with the submission. A completed scan with zero malicious and suspicious detections can publish automatically. All other outcomes remain pending when scanning is required. Admin review is still available.
 
-This is an initial deployable backend foundation. Before public launch, complete end-to-end testing against the current Geode client request set, configure rate limiting/abuse protection, and verify VirusTotal file-size and quota behavior for your account.
+This is an initial deployable backend foundation. Before public launch, complete end-to-end testing against the current Geode client request set, configure rate limiting/abuse protection, and verify VirusTotal file-size and quota behavior for your account. Add the numeric GitHub account ID of the index owner to `ADMIN_GITHUB_IDS`; only that allowlisted account sees moderator tools and can edit, unpublish or moderate any mod.
