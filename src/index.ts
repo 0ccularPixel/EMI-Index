@@ -219,11 +219,15 @@ function geodeVersion(v:any) {
 async function listMods(url: URL, env: Env) {
   const page=Math.max(1,Number(url.searchParams.get("page")||1)), per=Math.min(100,Math.max(1,Number(url.searchParams.get("per_page")||url.searchParams.get("limit")||20)));
   const q=(url.searchParams.get("query")||"").trim(), tag=url.searchParams.get("tags"), developer=url.searchParams.get("developer");
-  const status=url.searchParams.get("status")==="pending"?"pending":"accepted", geode=url.searchParams.get("geode")||"";
+  const status=url.searchParams.get("status")==="pending"?"pending":"accepted", geode=url.searchParams.get("geode")||"", gd=url.searchParams.get("gd")||"", platforms=(url.searchParams.get("platforms")||"").split(",").filter(Boolean);
   const rows=await env.DB.prepare(`SELECT DISTINCT m.* FROM mods m JOIN versions v ON v.mod_id=m.id WHERE m.hidden=0 AND v.status=? AND (?='' OR m.id LIKE '%'||?||'%' OR m.name LIKE '%'||?||'%' OR m.description LIKE '%'||?||'%') AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(m.tags_json) WHERE value=?)) AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(m.developers_json) WHERE value=?)) ORDER BY m.featured DESC,m.updated_at DESC LIMIT ? OFFSET ?`).bind(status,q,q,q,q,tag,tag,developer,developer,per,(page-1)*per).all();
   const total=await env.DB.prepare("SELECT COUNT(DISTINCT m.id) AS n FROM mods m JOIN versions v ON v.mod_id=m.id WHERE m.hidden=0 AND v.status=? AND (?='' OR m.id LIKE '%'||?||'%' OR m.name LIKE '%'||?||'%' OR m.description LIKE '%'||?||'%')").bind(status,q,q,q,q).first<number>("n") || 0;
   const out=[];
-  for(const row of rows.results){const vs=await env.DB.prepare("SELECT * FROM versions WHERE mod_id=? AND status=? ORDER BY created_at DESC").bind((row as any).id,status).all();const compatible=geode?(vs.results as any[]).filter(v=>geodeSatisfies(geode,String(v.geode||"*"))):vs.results;out.push(geodeMod(row,compatible));}
+  for(const row of rows.results){const vs=await env.DB.prepare("SELECT * FROM versions WHERE mod_id=? AND status=? ORDER BY created_at DESC").bind((row as any).id,status).all();const compatible=(vs.results as any[]).filter(v=>{
+      if(geode&&!geodeSatisfies(geode,String(v.geode||"*"))) return false;
+      if(gd&&platforms.length) { const map=JSON.parse(v.gd_json||"{}"); if(!platforms.some(p=>!map[p]||map[p]==="*"||geodeSatisfies(gd,String(map[p])))) return false; }
+      return true;
+    });out.push(geodeMod(row,compatible));}
   return envelope({data:out,count:total});
 }
 async function route(req: Request, env: Env): Promise<Response> {
@@ -286,7 +290,7 @@ async function route(req: Request, env: Env): Promise<Response> {
       const versions=await env.DB.prepare("SELECT * FROM versions WHERE mod_id=? AND status='accepted' ORDER BY created_at DESC").bind(modId).all();
       const compatible=(versions.results as any[]).find(v=>{
         const map=JSON.parse(v.gd_json||"{}"), target=map[platform];
-        const gdOk=!target || target==="*" || target===gd;
+        const gdOk=!target || target==="*" || geodeSatisfies(gd,String(target));
         const req=String(v.geode||"*");
         const geodeOk=geodeSatisfies(geode,req);
         return gdOk && geodeOk;
