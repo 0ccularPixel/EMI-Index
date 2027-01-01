@@ -54,7 +54,7 @@ const isAdmin = (u: User, env: Env) => (env.ADMIN_GITHUB_IDS || "").split(",").m
 async function requireUser(req: Request, env: Env) { const u=await getUser(req,env); return u ? u : null; }
 async function applyPackageMetadata(env:Env,modId:string,meta:any,logoKey:string|null) {
   await env.DB.prepare("UPDATE mods SET name=?,description=?,about=?,repository=?,homepage=?,source_url=?,community_url=?,developers_json=?,tags_json=?,logo_key=COALESCE(?,logo_key),updated_at=? WHERE id=?")
-    .bind(String(meta.name||modId),String(meta.description||""),String(meta.about||""),String(meta.repository||""),meta.links?.homepage||null,meta.links?.source||null,meta.links?.community||null,JSON.stringify(developers(meta as ModMeta)),JSON.stringify(meta.tags||[]),logoKey,now(),modId).run();
+    .bind(String(meta.name||modId),String(meta.description||""),String(meta.about||""),String(meta.repository||canonicalRepository),meta.links?.homepage||null,meta.links?.source||null,meta.links?.community||null,JSON.stringify(developers(meta as ModMeta)),JSON.stringify(meta.tags||[]),logoKey,now(),modId).run();
 }
 async function audit(env: Env, actor: string, action: string, targetType: string, targetId: string, details: unknown = {}) {
   await env.DB.prepare("INSERT INTO audit_log(id,actor_id,action,target_type,target_id,details_json) VALUES(?,?,?,?,?,?)").bind(id(),actor,action,targetType,targetId,JSON.stringify(details)).run();
@@ -377,16 +377,23 @@ async function route(req: Request, env: Env): Promise<Response> {
     if(!user) return fail("Sign in with GitHub to submit a mod.",401);
     const recent=await env.DB.prepare("SELECT COUNT(*) AS n FROM submissions WHERE submitter_id=? AND created_at > datetime('now','-1 day')").bind(user.id).first<number>("n")||0;
     if(recent>=20) return fail("Submission limit reached. Try again later.",429);
-    const body:any=await req.json(); const repository=String(body.repository||"").trim();
-    let release:{url:string;filename:string;repository:string};
-    try{release=await resolveLatestGeodeAsset(repository);}catch(e){return fail(e instanceof Error?e.message:String(e),422);}
-    const source=release.url,filename=release.filename;
-    if(!safeReleaseUrl(source)) return fail("The selected release asset is not a valid GitHub release download.");
+    let form:FormData;
+    try{form=await req.formData();}catch{return fail("Submit the repository and .geode file as a multipart form.",400);}
+    const repository=String(form.get("repository")||"").trim();
+    const repoMatch=repository.match(/^(?:https:\/\/github\.com\/)?([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/?$/);
+    if(!repoMatch) return fail("Enter a GitHub repository as username/repository.",422);
+    const canonicalRepository=`https://github.com/${repoMatch[1]}/${repoMatch[2].replace(/\.git$/i,"")}`;
+    const uploaded=form.get("package");
+    if(!(uploaded instanceof File) || !uploaded.name.toLowerCase().endsWith(".geode")) return fail("Choose a valid .geode package file.",422);
+    const filename=uploaded.name;
     const max=Number(env.MAX_PACKAGE_BYTES||33554432);
-    let buf:ArrayBuffer;try{buf=await fetchReleaseAsset(source,max);}catch(e){return fail(e instanceof Error?e.message:String(e),422);}
+    if(uploaded.size>max) return fail("Package exceeds the configured size limit.",413);
+    let buf:ArrayBuffer;
+    try{buf=await uploaded.arrayBuffer();}catch{return fail("The uploaded package could not be read.",422);}
     if(buf.byteLength===0) return fail("Package is empty.",413);
     let meta:ModMeta; try{meta=parsePackage(new Uint8Array(buf));}catch(e){return fail(String(e),422);}
     if(meta.id.startsWith("geode.") && !isAdmin(user,env)) return fail("The geode.* namespace is reserved for index administrators.",403);
+    const source=canonicalRepository;
     const hash=await sha256(buf), vt=await scanVirusTotal(buf,filename,env);
     const required=env.VT_REQUIRED!=="false";
     const scanStatus=vt.status;
