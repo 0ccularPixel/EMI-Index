@@ -376,7 +376,7 @@ async function route(req: Request, env: Env): Promise<Response> {
 }
 async function refreshPendingScans(env: Env) {
   if (!env.VIRUSTOTAL_API_KEY) return;
-  const rows=await env.DB.prepare("SELECT id,scan_id FROM versions WHERE status='pending' AND scan_status='pending' AND scan_id IS NOT NULL LIMIT 40").all();
+  const rows=await env.DB.prepare("SELECT id,mod_id,scan_id,metadata_json FROM versions WHERE status='pending' AND scan_status='pending' AND scan_id IS NOT NULL LIMIT 40").all();
   for (const row of rows.results as any[]) {
     try {
       const res=await fetch(`https://www.virustotal.com/api/v3/analyses/${encodeURIComponent(row.scan_id)}`,{headers:{"x-apikey":env.VIRUSTOTAL_API_KEY}});
@@ -387,6 +387,7 @@ async function refreshPendingScans(env: Env) {
       const scanStatus=bad>0?"malicious":"clean", versionStatus=bad>0?"pending":"accepted";
       await env.DB.prepare("UPDATE versions SET scan_status=?,scan_json=?,status=?,updated_at=? WHERE id=?").bind(scanStatus,JSON.stringify(attrs),versionStatus,now(),row.id).run();
       await env.DB.prepare("UPDATE submissions SET scan_status=?,state=?,reason=?,updated_at=? WHERE version_id=?").bind(scanStatus,versionStatus,bad>0?"VirusTotal reported malicious or suspicious detections.":null,now(),row.id).run();
+      if(versionStatus==="accepted") { const meta=JSON.parse(row.metadata_json||"{}"); await applyPackageMetadata(env,row.mod_id,meta,meta.logo_key||null); }
       await audit(env,"system","virustotal-complete","version",row.id,{scan_status:scanStatus,status:versionStatus});
     } catch { /* Keep inconclusive scans pending and retry on the next scheduled run. */ }
   }
