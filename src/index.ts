@@ -411,7 +411,7 @@ async function route(req: Request, env: Env): Promise<Response> {
     const versionId=id(), submissionId=id();
     const existing=await env.DB.prepare("SELECT id FROM mods WHERE id=?").bind(meta.id).first();
     const modId=meta.id;
-    if(!existing) await env.DB.prepare("INSERT INTO mods(id,name,description,about,repository,homepage,source_url,community_url,developers_json,tags_json) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(modId,meta.name,String(meta.description||""),String(meta.about||""),String(meta.repository||""),meta.links?.homepage||null,meta.links?.source||null,meta.links?.community||null,JSON.stringify(developers(meta)),JSON.stringify(meta.tags||[])).run();
+    if(!existing) await env.DB.prepare("INSERT INTO mods(id,name,description,about,repository,homepage,source_url,community_url,developers_json,tags_json) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(modId,meta.name,String(meta.description||""),String(meta.about||""),canonicalRepository,meta.links?.homepage||null,meta.links?.source||null,meta.links?.community||null,JSON.stringify(developers(meta)),JSON.stringify(meta.tags||[])).run();
     const duplicate=await env.DB.prepare("SELECT id FROM versions WHERE mod_id=? AND version=?").bind(modId,meta.version).first();
     if(duplicate) return fail("This mod version has already been submitted.",409);
     const packageKey=`mods/${slug(modId)}/${slug(meta.version)}-${hash.slice(0,12)}.geode`;
