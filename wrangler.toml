@@ -1,0 +1,28 @@
+name = "emi-index-api"
+main = "src/index.ts"
+compatibility_date = "2026-12-30"
+workers_dev = true
+
+[vars]
+APP_ORIGIN = "https://evenmoreindexes.pages.dev"
+GITHUB_REDIRECT_URI = "https://api.evenmoreindexes.workers.dev/auth/github/callback"
+SESSION_TTL_SECONDS = "604800"
+MAX_PACKAGE_BYTES = "52428800"
+VT_REQUIRED = "true"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "emi-index"
+database_id = "REPLACE_WITH_CLOUDFLARE_D1_DATABASE_ID"
+
+[[r2_buckets]]
+binding = "PACKAGES"
+bucket_name = "emi-index-packages"
+
+# Set secrets with:
+# wrangler secret put GITHUB_CLIENT_ID
+# wrangler secret put GITHUB_CLIENT_SECRET
+# wrangler secret put SESSION_SECRET
+# wrangler secret put VIRUSTOTAL_API_KEY
+# wrangler secret put ADMIN_GITHUB_IDS
+# ADMIN_GITHUB_IDS is a comma-separated list of numeric GitHub user IDs.
