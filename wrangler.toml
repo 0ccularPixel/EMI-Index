@@ -15,6 +15,7 @@ ADMIN_GITHUB_IDS = "261376594"
 binding = "DB"
 database_name = "emi-index"
 database_id = "a430ee18-2e35-4429-b091-5be161cd436d"
+migrations_dir = "migrations"
 
 [[r2_buckets]]
 binding = "PACKAGES"
