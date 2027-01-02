@@ -444,6 +444,53 @@ async function route(req: Request, env: Env): Promise<Response> {
     return new Response(object.body,{headers:{"content-type":"application/octet-stream","content-disposition":`attachment; filename="${slug(modId)}-${slug(version)}.geode"`,"cache-control":"public, max-age=3600"}});
   }
 
+  const profilePath=path.match(/^\/api\/profiles\/([^/]+)$/);
+  if(profilePath && method==="GET") {
+    const login=decodeURIComponent(profilePath[1]);
+    const profile=await env.DB.prepare("SELECT github_id,login,display_name,avatar_url FROM users WHERE lower(login)=lower(?)").bind(login).first<any>();
+    if(!profile) return fail("Developer profile not found.",404);
+    const mods=await env.DB.prepare("SELECT m.id,m.name,m.description,m.logo_key,m.developers_json,m.tags_json,m.updated_at,(SELECT v.version FROM versions v WHERE v.mod_id=m.id AND v.status='accepted' ORDER BY v.created_at DESC LIMIT 1) latest_version,(SELECT COALESCE(SUM(v.download_count),0) FROM versions v WHERE v.mod_id=m.id AND v.status='accepted') downloads FROM mods m WHERE m.hidden=0 ORDER BY m.name COLLATE NOCASE").all();
+    const owned=(mods.results as any[]).filter(m=>JSON.parse(m.developers_json||"[]").some((d:any)=>String(typeof d==="string"?d:(d.username||d.name||"")).toLowerCase()===String(profile.login).toLowerCase()));
+    const followers=await env.DB.prepare("SELECT COUNT(*) AS count FROM profile_follows WHERE followed_id=?").bind(profile.github_id).first<any>();
+    const viewer=await getUser(req,env);
+    const following=viewer?await env.DB.prepare("SELECT 1 AS yes FROM profile_follows WHERE follower_id=? AND followed_id=?").bind(viewer.id,profile.github_id).first<any>():null;
+    return json({profile:{login:profile.login,display_name:profile.display_name||profile.login,avatar:profile.avatar_url},followers:Number(followers?.count||0),following:!!following,mods:owned.map(m=>({id:m.id,name:m.name,description:m.description,latest_version:m.latest_version,downloads:Number(m.downloads||0),tags:JSON.parse(m.tags_json||"[]"),logo_url:m.logo_key?"/v1/mods/"+encodeURIComponent(m.id)+"/logo":null}))});
+  }
+  const followPath=path.match(/^\/api\/profiles\/([^/]+)\/follow$/);
+  if(followPath && method==="POST") {
+    if(!user) return fail("Sign in to follow developers.",401);
+    const target=await env.DB.prepare("SELECT github_id FROM users WHERE lower(login)=lower(?)").bind(decodeURIComponent(followPath[1])).first<any>();
+    if(!target) return fail("Developer profile not found.",404);
+    if(target.github_id===user.id) return fail("You cannot follow yourself.",400);
+    const body:any=await req.json().catch(()=>({}));
+    if(body.follow===false) await env.DB.prepare("DELETE FROM profile_follows WHERE follower_id=? AND followed_id=?").bind(user.id,target.github_id).run();
+    else await env.DB.prepare("INSERT OR IGNORE INTO profile_follows(follower_id,followed_id) VALUES(?,?)").bind(user.id,target.github_id).run();
+    const count=await env.DB.prepare("SELECT COUNT(*) AS count FROM profile_follows WHERE followed_id=?").bind(target.github_id).first<any>();
+    return json({following:body.follow!==false,followers:Number(count?.count||0)});
+  }
+  const managePath=path.match(/^\/api\/manage\/mods\/([^/]+)$/);
+  if(managePath) {
+    if(!user) return fail("Sign in to manage mods.",401);
+    const modId=decodeURIComponent(managePath[1]);
+    const mod=await env.DB.prepare("SELECT * FROM mods WHERE id=?").bind(modId).first<any>();
+    if(!mod) return fail("Mod not found.",404);
+    const owns=JSON.parse(mod.developers_json||"[]").some((d:any)=>String(typeof d==="string"?d:(d.username||d.name||"")).toLowerCase()===user.login.toLowerCase());
+    if(!owns && !isAdmin(user,env)) return fail("Only a developer listed on this mod can manage it.",403);
+    if(method==="GET") {
+      const latest=await env.DB.prepare("SELECT version,changelog FROM versions WHERE mod_id=? AND status='accepted' ORDER BY created_at DESC LIMIT 1").bind(modId).first<any>();
+      return json({data:{id:mod.id,name:mod.name,about:mod.about||"",changelog:latest?.changelog||"",latest_version:latest?.version||null,repository:mod.repository||""}});
+    }
+    if(method==="PATCH") {
+      const body:any=await req.json();
+      await env.DB.prepare("UPDATE mods SET about=?,updated_at=? WHERE id=?").bind(String(body.about??mod.about??""),now(),modId).run();
+      if(typeof body.changelog==="string") {
+        const latest=await env.DB.prepare("SELECT id FROM versions WHERE mod_id=? AND status='accepted' ORDER BY created_at DESC LIMIT 1").bind(modId).first<any>();
+        if(latest) await env.DB.prepare("UPDATE versions SET changelog=?,updated_at=? WHERE id=?").bind(body.changelog,now(),latest.id).run();
+      }
+      await audit(env,user.id,"manage-mod","mod",modId,{about:typeof body.about==="string",changelog:typeof body.changelog==="string"});
+      return json({ok:true});
+    }
+  }
   const user=await requireUser(req,env);
   if(path==="/api/submissions" && method==="POST") {
     if(!user) return fail("Sign in with GitHub to submit a mod.",401);
@@ -471,7 +518,11 @@ async function route(req: Request, env: Env): Promise<Response> {
     // Validated packages are accepted automatically. Keep VirusTotal results for visibility.
     const publish=true;
     const versionId=id(), submissionId=id();
-    const existing=await env.DB.prepare("SELECT id FROM mods WHERE id=?").bind(meta.id).first();
+    const existing=await env.DB.prepare("SELECT id,developers_json FROM mods WHERE id=?").bind(meta.id).first<any>();
+    if(existing) {
+      const owns=JSON.parse(existing.developers_json||"[]").some((d:any)=>String(typeof d==="string"?d:(d.username||d.name||"")).toLowerCase()===user.login.toLowerCase());
+      if(!owns && !isAdmin(user,env)) return fail("This mod already exists. Only a listed developer can publish a new version.",403);
+    }
     const modId=meta.id;
     if(!existing) await env.DB.prepare("INSERT INTO mods(id,name,description,about,repository,homepage,source_url,community_url,developers_json,tags_json) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(modId,meta.name,String(meta.description||""),String(meta.about||""),canonicalRepository,meta.links?.homepage||null,meta.links?.source||null,meta.links?.community||null,JSON.stringify(developers(meta)),JSON.stringify(meta.tags||[])).run();
     const duplicate=await env.DB.prepare("SELECT id FROM versions WHERE mod_id=? AND version=?").bind(modId,meta.version).first();
