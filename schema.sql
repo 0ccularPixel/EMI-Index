@@ -83,3 +83,12 @@ CREATE INDEX IF NOT EXISTS idx_versions_mod_status ON versions(mod_id, status);
 CREATE INDEX IF NOT EXISTS idx_versions_submitter ON versions(submitter_id);
 CREATE INDEX IF NOT EXISTS idx_submissions_state ON submissions(state, created_at);
 CREATE INDEX IF NOT EXISTS idx_mods_updated ON mods(updated_at);
+
+CREATE TABLE IF NOT EXISTS profile_follows (
+  follower_id TEXT NOT NULL REFERENCES users(github_id) ON DELETE CASCADE,
+  followed_id TEXT NOT NULL REFERENCES users(github_id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (follower_id, followed_id),
+  CHECK (follower_id <> followed_id)
+);
+CREATE INDEX IF NOT EXISTS idx_profile_follows_followed ON profile_follows(followed_id);
