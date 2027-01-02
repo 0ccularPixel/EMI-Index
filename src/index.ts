@@ -444,6 +444,7 @@ async function route(req: Request, env: Env): Promise<Response> {
     return new Response(object.body,{headers:{"content-type":"application/octet-stream","content-disposition":`attachment; filename="${slug(modId)}-${slug(version)}.geode"`,"cache-control":"public, max-age=3600"}});
   }
 
+  const user=await requireUser(req,env);
   const profilePath=path.match(/^\/api\/profiles\/([^/]+)$/);
   if(profilePath && method==="GET") {
     const login=decodeURIComponent(profilePath[1]);
@@ -491,7 +492,6 @@ async function route(req: Request, env: Env): Promise<Response> {
       return json({ok:true});
     }
   }
-  const user=await requireUser(req,env);
   if(path==="/api/submissions" && method==="POST") {
     if(!user) return fail("Sign in with GitHub to submit a mod.",401);
     const recent=await env.DB.prepare("SELECT COUNT(*) AS n FROM submissions WHERE submitter_id=? AND created_at > datetime('now','-1 day')").bind(user.id).first<number>("n")||0;
