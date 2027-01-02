@@ -252,6 +252,13 @@ function developerId(name:string) {
   for(const ch of name.toLowerCase()) hash=Math.imul(hash^ch.charCodeAt(0),16777619);
   return (hash>>>0)%2147483647 || 1;
 }
+// Geode's ServerDateTime parser requires whole-second ISO-8601 UTC timestamps.
+function geodeDateTime(value:any):string|null {
+  if(value==null || value==="") return null;
+  const raw=String(value).trim();
+  const match=raw.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.\d+)?(?:Z)?$/);
+  return match ? `${match[1]}T${match[2]}Z` : raw;
+}
 function geodeMod(row: any, versions: any[]) {
   const accepted=versions.filter(v=>v.status==="accepted");
   return {
@@ -262,7 +269,7 @@ function geodeMod(row: any, versions: any[]) {
     download_count:accepted.reduce((n,v)=>n+Number(v.download_count||0),0),
     tags:JSON.parse(row.tags_json||"[]"), versions:versions.map(v=>geodeVersion(v,row.name)),
     about:row.about||"", changelog:accepted[0]?.changelog||"",
-    created_at:row.created_at,updated_at:row.updated_at,
+    created_at:geodeDateTime(row.created_at),updated_at:geodeDateTime(row.updated_at),
     links:{community:row.community_url||null,homepage:row.homepage||null,source:row.source_url||null}
   };
 }
