@@ -448,8 +448,14 @@ async function route(req: Request, env: Env): Promise<Response> {
   const profilePath=path.match(/^\/api\/profiles\/([^/]+)$/);
   if(profilePath && method==="GET") {
     const login=decodeURIComponent(profilePath[1]);
-    const profile=await env.DB.prepare("SELECT github_id,login,display_name,avatar_url FROM users WHERE lower(login)=lower(?)").bind(login).first<any>();
-    if(!profile) return fail("Developer profile not found.",404);
+    let profile=await env.DB.prepare("SELECT github_id,login,display_name,avatar_url FROM users WHERE lower(login)=lower(?)").bind(login).first<any>();
+    if(!profile) {
+      const gh=await fetch("https://api.github.com/users/"+encodeURIComponent(login),{headers:{accept:"application/vnd.github+json","user-agent":"EMI-Index"}});
+      if(!gh.ok) return fail("Developer profile not found.",404);
+      const account:any=await gh.json();
+      await env.DB.prepare("INSERT OR IGNORE INTO users(github_id,login,display_name,avatar_url) VALUES(?,?,?,?)").bind(String(account.id),String(account.login),account.name||null,account.avatar_url||null).run();
+      profile=await env.DB.prepare("SELECT github_id,login,display_name,avatar_url FROM users WHERE github_id=?").bind(String(account.id)).first<any>();
+    }
     const mods=await env.DB.prepare("SELECT m.id,m.name,m.description,m.logo_key,m.developers_json,m.tags_json,m.updated_at,(SELECT v.version FROM versions v WHERE v.mod_id=m.id AND v.status='accepted' ORDER BY v.created_at DESC LIMIT 1) latest_version,(SELECT COALESCE(SUM(v.download_count),0) FROM versions v WHERE v.mod_id=m.id AND v.status='accepted') downloads FROM mods m WHERE m.hidden=0 ORDER BY m.name COLLATE NOCASE").all();
     const owned=(mods.results as any[]).filter(m=>JSON.parse(m.developers_json||"[]").some((d:any)=>String(typeof d==="string"?d:(d.username||d.name||"")).toLowerCase()===String(profile.login).toLowerCase()));
     const followers=await env.DB.prepare("SELECT COUNT(*) AS count FROM profile_follows WHERE followed_id=?").bind(profile.github_id).first<any>();
